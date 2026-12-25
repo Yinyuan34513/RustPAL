@@ -20,13 +20,13 @@ use pal_core::script::ScriptReferenceCatalog;
 use pal_desktop::renderer::Renderer;
 
 use crate::assets::{
-    create_global_scene_objects, create_scene_objects, load_battle_backgrounds, load_battle_data,
-    load_battle_effects, load_dialog_faces, load_dialog_icons, load_enemy_battle_sprites,
-    load_fbp_archive, load_global_objects, load_item_descriptions, load_magic_effect_sprites,
-    load_magics, load_map, load_midi_music, load_palettes, load_player_battle_sprites,
-    load_player_roles, load_rix_music, load_rng_archive, load_role_sprites, load_scene_data,
-    load_script_table, load_sound_effects, load_sound_font, load_stores, load_text_resources,
-    load_ui_sprites,
+    create_global_scene_objects, create_scene_objects, data_file_exists, load_battle_backgrounds,
+    load_battle_data, load_battle_effects, load_dialog_faces, load_dialog_icons,
+    load_enemy_battle_sprites, load_fbp_archive, load_global_objects, load_item_descriptions,
+    load_magic_effect_sprites, load_magics, load_map, load_midi_music, load_palettes,
+    load_player_battle_sprites, load_player_roles, load_rix_music, load_rng_archive,
+    load_role_sprites, load_scattered_midi, load_scene_data, load_script_table, load_sound_effects,
+    load_sound_font, load_stores, load_text_resources, load_ui_sprites, resolve_data_file,
 };
 use crate::{DEFAULT_PALETTE, DEFAULT_SCENE, SCREEN_HEIGHT, SCREEN_WIDTH};
 
@@ -38,6 +38,8 @@ pub(super) struct BootstrappedGame {
     pub(super) initial_enter_script: u16,
     pub(super) initial_event_sprite_numbers: Vec<u16>,
     pub(super) opening_background: Bitmap,
+    /// Win95/98 cutscenes (1.avi .. 6.avi); empty for DOS releases.
+    pub(super) avi: Vec<Option<pal_assets::avi::AviFile>>,
     pub(super) text: TextLibrary,
     pub(super) font: BitmapFont,
     pub(super) item_descriptions: ItemDescriptions,
@@ -163,10 +165,14 @@ pub(super) fn bootstrap(data_dir: PathBuf, sound_font_path: Option<&Path>) -> Bo
         &palette,
     );
     let rng_archive = load_rng_archive(&data_dir).expect("failed to load RNG.MKF");
+    // Win95/98 cutscenes; DOS releases ship none, so all slots stay None.
+    let avi: Vec<Option<pal_assets::avi::AviFile>> = (1..=6u8)
+        .map(|index| pal_assets::avi::load_from_data_dir(&data_dir, &format!("{index}.AVI")))
+        .collect();
     let scene_data = load_scene_data(&data_dir).expect("failed to load scene data");
     let (text, font) = load_text_resources(&data_dir).expect("failed to load text resources");
     let item_descriptions = load_item_descriptions(&data_dir).unwrap_or_else(|| {
-        if data_dir.join("desc.dat").exists() {
+        if data_file_exists(&data_dir, "desc.dat") {
             eprintln!("warning: ignoring malformed data/desc.dat");
         }
         ItemDescriptions::default()
@@ -174,12 +180,27 @@ pub(super) fn bootstrap(data_dir: PathBuf, sound_font_path: Option<&Path>) -> Bo
     let script_table = load_script_table(&data_dir).expect("failed to load script table");
     let voc_mkf = load_sound_effects(&data_dir).expect("failed to load sound effects");
     let mus_mkf = load_rix_music(&data_dir).expect("failed to load MUS.MKF RIX music");
-    let midi_mkf = load_midi_music(&data_dir).unwrap_or_default();
-    let default_sound_font_path = data_dir.join("TimGM6mb.sf2");
+    // MIDI.MKF (DOS) first; Win95/98 packages ship scattered musics/*.mid
+    // instead, which are packed into a synthetic MKF for the same playback path.
+    let midi_mkf = load_midi_music(&data_dir)
+        .or_else(|| load_scattered_midi(&data_dir))
+        .unwrap_or_default();
+    // SoundFont resolution: explicit CLI path wins; otherwise the data
+    // directory's TimGM6mb.sf2; finally well-known system locations so MIDI
+    // works without bundling a copyrighted sound font (SDL PAL ships none).
     let sound_font = match sound_font_path {
         Some(path) => load_sound_font(path)
             .unwrap_or_else(|| panic!("failed to load SoundFont {}", path.display())),
-        None => load_sound_font(&default_sound_font_path).unwrap_or_default(),
+        None => {
+            let data_font = resolve_data_file(&data_dir, "TimGM6mb.sf2");
+            let system_font = system_sound_font_candidates()
+                .into_iter()
+                .find(|path| path.is_file());
+            let font_path = data_font
+                .or(system_font)
+                .unwrap_or_else(|| data_dir.join("TimGM6mb.sf2"));
+            load_sound_font(&font_path).unwrap_or_default()
+        }
     };
     let player_roles = load_player_roles(&data_dir).expect("failed to load player role data");
     let magics = load_magics(&data_dir).expect("failed to load magic data");
@@ -256,6 +277,7 @@ pub(super) fn bootstrap(data_dir: PathBuf, sound_font_path: Option<&Path>) -> Bo
         initial_enter_script,
         initial_event_sprite_numbers,
         opening_background,
+        avi,
         text,
         font,
         item_descriptions,
@@ -325,6 +347,18 @@ fn scene_entry_position(scripts: &ScriptTable, start: u16) -> Option<(i32, i32)>
         }
     }
     None
+}
+
+/// Well-known system SoundFont locations, tried when the data directory
+/// ships none. SDL PAL bundles no sound font (it uses native MIDI), so
+/// Rust-PAL falls back to the distro-provided TimGM6mb.sf2 to keep the
+/// software MIDI backend usable out of the box.
+fn system_sound_font_candidates() -> Vec<PathBuf> {
+    vec![
+        PathBuf::from("/usr/share/sounds/sf2/TimGM6mb.sf2"),
+        PathBuf::from("/usr/share/sounds/sf2/default-GM.sf2"),
+        PathBuf::from("/usr/local/share/sounds/sf2/TimGM6mb.sf2"),
+    ]
 }
 
 #[cfg(test)]

@@ -61,6 +61,9 @@ pub(super) struct UiRenderContext<'a> {
     pub(super) battle_render_ticks: u64,
     pub(super) palettes: &'a [PaletteSet],
     pub(super) visual: &'a VisualState,
+    /// Active Win95/98 cutscene frame (320x200 RGBA), drawn truecolor over
+    /// the game frame when present (SDLPAL's blocking PAL_PlayAVI).
+    pub(super) avi_frame: Option<&'a [u8]>,
 }
 
 pub(super) fn render_game(
@@ -79,15 +82,24 @@ pub(super) fn render_game(
         AppModeView::OpeningMenu(menu) => {
             render_opening_menu_frame(renderer, role_sprites, menu, &ui)
         }
-        AppModeView::Playing => render_playing_frame(
-            renderer,
-            game,
-            role_sprites,
-            show_collision,
-            show_objects,
-            script,
-            &ui,
-        ),
+        AppModeView::Playing => {
+            if let Some(frame) = ui.avi_frame {
+                // Win95/98 cutscene (3.avi ..) draws truecolor over the frame.
+                if !renderer.replace_screen(frame) {
+                    debug_assert!(false, "cutscene frame has the wrong size");
+                }
+                return;
+            }
+            render_playing_frame(
+                renderer,
+                game,
+                role_sprites,
+                show_collision,
+                show_objects,
+                script,
+                &ui,
+            )
+        }
     }
 }
 

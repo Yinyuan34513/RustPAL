@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use pal_assets::avi::AviFile;
 use pal_assets::battle::{BattleData, BattleEffects, BattleSpriteArchive};
 use pal_assets::bitmap::Bitmap;
 use pal_assets::fbp::FbpArchive;
@@ -79,6 +80,7 @@ pub struct GameResources {
     pub script_table: ScriptTable,
     pub initial_enter_script: u16,
     pub opening_background: Bitmap,
+    pub avi: Vec<Option<AviFile>>,
     pub text: TextLibrary,
     pub font: BitmapFont,
     pub item_descriptions: ItemDescriptions,

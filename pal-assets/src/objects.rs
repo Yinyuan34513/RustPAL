@@ -144,7 +144,28 @@ pub struct GlobalObjects {
 }
 
 impl GlobalObjects {
+    /// Parse with an explicit record layout (DOS 6-word or Win95 7-word).
     pub fn parse(data: &[u8], layout: ObjectLayout) -> Option<Self> {
+        Self::parse_with_layout(data, layout)
+    }
+
+    /// Parse and auto-detect the record layout from the table size.
+    ///
+    /// The DOS table length is a multiple of 12 bytes and the Win95 table a
+    /// multiple of 14; a length divisible by both is ambiguous and is resolved
+    /// as DOS (the historical default). Returns `None` when the size matches
+    /// neither layout or the table is empty.
+    pub fn parse_auto(data: &[u8]) -> Option<Self> {
+        let dos_aligned = !data.is_empty() && data.len().is_multiple_of(DOS_RECORD_WORDS * 2);
+        let win_aligned = !data.is_empty() && data.len().is_multiple_of(WIN_RECORD_WORDS * 2);
+        match (dos_aligned, win_aligned) {
+            (true, _) => Self::parse_with_layout(data, ObjectLayout::Dos),
+            (false, true) => Self::parse_with_layout(data, ObjectLayout::Win95),
+            (false, false) => None,
+        }
+    }
+
+    fn parse_with_layout(data: &[u8], layout: ObjectLayout) -> Option<Self> {
         let words = match layout {
             ObjectLayout::Dos => DOS_RECORD_WORDS,
             ObjectLayout::Win95 => WIN_RECORD_WORDS,

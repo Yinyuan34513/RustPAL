@@ -35,6 +35,9 @@ pub(super) struct VisualState {
     shake_remaining: u16,
     shake_level: u16,
     ending_effect_sprite: u16,
+    /// Win95/98 ending cutscenes (4-6.avi) replace the DOS ending animation;
+    /// set once when the ending effect starts so the app can queue them.
+    ending_cutscenes_pending: bool,
 }
 
 enum VisualEffect {
@@ -117,6 +120,7 @@ impl VisualState {
             shake_remaining: 0,
             shake_level: 0,
             ending_effect_sprite: 0,
+            ending_cutscenes_pending: false,
         }
     }
 
@@ -134,6 +138,15 @@ impl VisualState {
 
     pub(super) fn is_blocking(&self) -> bool {
         self.pending.is_some() || self.battle_transition_pending || self.effect.is_some()
+    }
+
+    /// Whether the ending cutscenes (4-6.avi) should be queued once.
+    ///
+    /// SDLPAL replaces the DOS ending animation with `4.avi`/`5.avi`/`6.avi`
+    /// on Win95/98; the flag is consumed by the app after queueing so each
+    /// ending triggers the cutscene sequence exactly once.
+    pub(super) fn take_ending_cutscenes_pending(&mut self) -> bool {
+        std::mem::take(&mut self.ending_cutscenes_pending)
     }
 
     pub(super) fn queue_battle_transition(&mut self) -> bool {
@@ -504,6 +517,9 @@ impl VisualState {
                     girl,
                     frame: 0,
                 }));
+                // Win95/98 replaces the DOS ending with 4-6.avi; the app
+                // consumes this flag to queue the cutscene sequence once.
+                self.ending_cutscenes_pending = true;
             }
             ScriptVisual::BackupScreen => self.backup_screen = Some(current_screen.to_vec()),
         }

@@ -20,7 +20,7 @@ use super::input::HeldInput;
 use super::menu_state::{FieldMenu, OpeningMenu, OpeningMenuAction};
 use super::menu_update::{update_active_menu, MenuUpdateContext};
 use super::minimap::{MiniMapCache, MiniMapFrame};
-use super::opening_animation::{OpeningAnimation, OpeningAnimationAction, TITLE_MUSIC};
+use super::opening_animation::{AviPlayer, OpeningAnimation, OpeningAnimationAction, TITLE_MUSIC};
 use super::original_save::{
     latest_original_save_slot, original_save_slots, restore_original_save, RestoreOriginalSaveError,
 };
@@ -105,6 +105,9 @@ pub(super) struct DesktopApp<L> {
     clock: FrameClock,
     minimap_enabled: bool,
     minimap_cache: MiniMapCache,
+    /// Win95/98 cutscene queue (`3.avi` .. `6.avi`); blocks gameplay while
+    /// non-empty, mirroring SDLPAL's blocking `PAL_PlayAVI` calls.
+    avi_queue: Vec<AviPlayer>,
 }
 
 impl<L> DesktopApp<L>
@@ -137,6 +140,8 @@ where
             &resources.fbp_archive,
             &resources.rng_archive,
             &resources.role_sprites,
+            resources.avi.first().cloned().flatten(),
+            resources.avi.get(1).cloned().flatten(),
         )
         .expect("failed to load original opening animation resources");
         let now = Instant::now();
@@ -160,6 +165,7 @@ where
             clock: FrameClock::new(now),
             minimap_enabled: true,
             minimap_cache: MiniMapCache::default(),
+            avi_queue: Vec::new(),
         }
     }
 
@@ -213,6 +219,10 @@ where
                 battle_render_ticks,
                 palettes: &resources.palettes,
                 visual: &session.visual,
+                avi_frame: self
+                    .avi_queue
+                    .first()
+                    .map(OpeningAnimation::avi_player_rgba),
             },
         );
         if let Some(presentation) = self.session.battle.post_battle.as_mut() {
@@ -599,6 +609,14 @@ where
                 }
             }
             OpeningAnimationAction::StopTitleMusic => self.session.audio.music.stop(),
+            OpeningAnimationAction::PlayAvi => {
+                // 1.avi starts: play its PCM audio when present.
+                self.start_avi_audio(true, set_title);
+            }
+            OpeningAnimationAction::PlayAviSplash => {
+                // 2.avi starts: play its PCM audio when present.
+                self.start_avi_audio(false, set_title);
+            }
             OpeningAnimationAction::Finished => {
                 self.app_mode = AppMode::OpeningMenu(OpeningMenuState::new(OpeningMenu::new(
                     original_save_slots(&self.resources.original_save_dir),
@@ -625,6 +643,82 @@ where
         (changed || finished, finished)
     }
 
+    /// Start one Win95/98 cutscene's PCM audio (`1.avi` or `2.avi`).
+    ///
+    /// Replaces any in-flight cutscene audio; missing audio streams are
+    /// silently skipped so video-only cutscenes still play.
+    fn start_avi_audio(&mut self, trademark: bool, set_title: &mut impl FnMut(&str)) {
+        let audio = if let AppMode::OpeningAnimation(animation) = &self.app_mode {
+            if trademark {
+                animation.avi_audio()
+            } else {
+                animation.avi_splash_audio()
+            }
+        } else {
+            None
+        };
+        let Some((audio, blocks)) = audio else {
+            return;
+        };
+        match crate::audio::AviAudioPlayer::new(audio, blocks) {
+            Some(mut player) => {
+                player.play();
+                self.session.audio.avi_audio = Some(player);
+            }
+            None => set_title("Rust-PAL [cutscene audio unavailable]"),
+        }
+    }
+
+    /// Queue a Win95/98 cutscene (`3.avi` .. `6.avi`) for blocking playback.
+    ///
+    /// Mirrors SDLPAL's blocking `PAL_PlayAVI` calls: the queue plays as
+    /// truecolor over the current frame and blocks gameplay until it ends or
+    /// the player skips it. Missing or unplayable files are skipped silently.
+    fn queue_cutscene(&mut self, index: u8) {
+        if !self.avi_queue.is_empty() {
+            return;
+        }
+        let position = usize::from(index.saturating_sub(1));
+        let Some(Some(avi)) = self.resources.avi.get(position) else {
+            return;
+        };
+        let avi = avi.clone();
+        let Some(mut player) = OpeningAnimation::avi_player(avi) else {
+            return;
+        };
+        if let Some((audio, blocks)) = OpeningAnimation::avi_player_audio(&player) {
+            if let Some(audio_player) = crate::audio::AviAudioPlayer::new(audio, blocks) {
+                let mut audio_player = audio_player;
+                audio_player.play();
+                self.session.audio.avi_audio = Some(audio_player);
+            }
+        }
+        player.set_skipped(false);
+        self.avi_queue.push(player);
+    }
+
+    /// Advance the blocking cutscene queue; returns true while a cutscene is
+    /// active (gameplay must not run). Confirm/cancel skips the current file.
+    fn advance_avi_queue(
+        &mut self,
+        update_tick: Duration,
+        input: pal_core::game::GameInput,
+    ) -> bool {
+        let Some(player) = self.avi_queue.first_mut() else {
+            return false;
+        };
+        if input.confirm || input.cancel {
+            player.set_skipped(true);
+            self.avi_queue.pop();
+            return !self.avi_queue.is_empty();
+        }
+        OpeningAnimation::avi_player_update(player, update_tick.as_millis() as u32);
+        if OpeningAnimation::avi_player_finished(player) || player.is_skipped() {
+            self.avi_queue.pop();
+        }
+        !self.avi_queue.is_empty()
+    }
+
     fn advance_opening_menu(
         &mut self,
         input: pal_core::game::GameInput,
@@ -640,6 +734,9 @@ where
                     self.app_mode = AppMode::Playing;
                     self.session.clear_transient_interaction();
                     self.session.audio.music.stop();
+                    // Win95/98 plays 3.avi after the new-game confirmation
+                    // (SDLPAL uigame.c); DOS releases have no such cutscene.
+                    self.queue_cutscene(3);
                     self.session.visual.prepare_scene_fade_in();
                     let enter_script = self
                         .game
@@ -910,7 +1007,16 @@ where
             &self.resources.rng_archive,
             &self.resources.role_sprites,
         ) {
-            Ok(changed) => changed,
+            Ok(changed) => {
+                // Win95/98 ending cutscenes (4.avi/5.avi/6.avi) replace the
+                // DOS ending animation; queue them when the ending starts.
+                if self.session.visual.take_ending_cutscenes_pending() {
+                    self.queue_cutscene(4);
+                    self.queue_cutscene(5);
+                    self.queue_cutscene(6);
+                }
+                changed
+            }
             Err(error) => {
                 set_title(&format!("Rust-PAL [visual error: {error}]"));
                 false
@@ -1068,6 +1174,17 @@ where
     ) -> FixedTickEffects {
         let (input, any_pressed) = self.input.sample();
         let mut effects = FixedTickEffects::default();
+
+        // A Win95/98 cutscene queue blocks all other tick work, mirroring
+        // SDLPAL's blocking PAL_PlayAVI calls.
+        if !self.avi_queue.is_empty() {
+            self.advance_avi_queue(update_tick, input);
+            return FixedTickEffects {
+                needs_redraw: true,
+                exit_requested: false,
+            };
+        }
+
         let target = self.select_tick_target();
         let mut tick_consumed = false;
 

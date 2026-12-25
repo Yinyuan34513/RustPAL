@@ -1,9 +1,11 @@
 //! pal-assets - 仙剑奇侠传 Rust 版资源解析
 //! 负责读取 PAL 资源文件（MKF 包、图片、地图、音频等）
 
+pub mod avi;
 pub mod battle;
 pub mod bitmap;
 pub mod fbp;
+pub mod gbfont;
 pub mod magic;
 pub mod midi;
 pub mod mkf;
@@ -21,3 +23,4 @@ pub mod store;
 pub mod text;
 pub mod voc;
 pub mod yj1;
+pub mod yj2;

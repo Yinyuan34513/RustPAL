@@ -23,16 +23,57 @@ const DEFAULT_SCENE: usize = 1;
 const DEFAULT_PALETTE: usize = 0;
 
 fn main() {
-    let data_dir = workspace_data_dir();
     let command = Command::parse(std::env::args().skip(1)).unwrap_or_else(|error| {
         eprintln!("{error}");
         std::process::exit(2);
     });
 
+    match command.mode {
+        CommandMode::Launcher => {
+            println!("Rust-PAL M6 启动器");
+            let initial_data_dir = command
+                .data_dir
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned());
+            if let Err(error) =
+                pal_desktop::window::run_launcher_window(initial_data_dir.as_deref())
+            {
+                eprintln!("launcher window failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        _ => run_game_mode(command),
+    }
+}
+
+fn run_game_mode(command: Command) {
+    let data_dir = command.data_dir.clone().unwrap_or_else(workspace_data_dir);
+    if !data_dir.is_dir() {
+        // 参考 SDLPAL：首次启动（数据目录未配置）自动弹出配置窗口；
+        // 已完成首次配置则给出明确 CLI 提示，避免无头环境反复弹窗。
+        if !pal_desktop::window::launcher_has_been_configured() {
+            println!("首次启动：打开配置窗口选择游戏数据目录");
+            // 数据目录缺失时才弹窗，不预填无效路径。
+            if let Err(error) = pal_desktop::window::run_launcher_window(None) {
+                eprintln!("launcher window failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        eprintln!(
+            "data directory not found: {} (copy the original game files there or pass --data-dir=<path>)",
+            data_dir.display()
+        );
+        std::process::exit(2);
+    }
+
     println!("Rust-PAL M6");
     println!("data: {}", data_dir.display());
 
     match command.mode {
+        CommandMode::Launcher => {
+            unreachable!("launcher mode is handled before data directory checks")
+        }
         CommandMode::Run => {
             let boot = bootstrap(data_dir, command.sound_font_path.as_deref());
             print_bootstrap_summary(&boot);
@@ -80,6 +121,7 @@ fn run_desktop(boot: BootstrappedGame, music_backend: pal_desktop::audio::MusicB
         mus_mkf,
         midi_mkf,
         sound_font,
+        avi,
         palettes,
         fbp_archive,
         rng_archive,
@@ -127,6 +169,7 @@ fn run_desktop(boot: BootstrappedGame, music_backend: pal_desktop::audio::MusicB
             mus_mkf,
             midi_mkf,
             sound_font,
+            avi,
             music_backend,
             palettes,
             fbp_archive,
@@ -214,7 +257,30 @@ fn validate_scene_number(scene: u16, scene_count: u16) -> Result<(), String> {
 }
 
 fn workspace_data_dir() -> PathBuf {
-    workspace_root().join("data")
+    let data = workspace_root().join("data");
+    // SDL PAL 数据包解压后常多一层 `data/data/`。若默认目录没有游戏文件
+    // 而嵌套目录有，则自动使用嵌套目录，避免要求手动传 --data-dir。
+    // 文件名大小写不敏感（DOS 版大写、Win95/98 版小写）。
+    if !dir_has_game_file(&data) && dir_has_game_file(&data.join("data")) {
+        return data.join("data");
+    }
+    data
+}
+
+/// Whether a directory contains a palette file under any ASCII-case spelling.
+fn dir_has_game_file(dir: &std::path::Path) -> bool {
+    if dir.join("PAT.MKF").is_file() {
+        return true;
+    }
+    std::fs::read_dir(dir).ok().is_some_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case("PAT.MKF"))
+                && entry.path().is_file()
+        })
+    })
 }
 
 fn workspace_snapshot_path() -> PathBuf {

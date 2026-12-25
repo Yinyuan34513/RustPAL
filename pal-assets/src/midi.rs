@@ -280,3 +280,72 @@ mod tests {
         assert!(MidiSong::parse(&midi(&[0x81, 0x80, 0x80, 0x80, 0, 0xff, 0x2f, 0])).is_none());
     }
 }
+
+#[cfg(test)]
+mod scattered_tests {
+    use super::*;
+    use crate::mkf::MkfArchive;
+
+    /// A minimal valid MIDI file: MThd header + empty MTrk.
+    fn minimal_midi() -> Vec<u8> {
+        let mut data = Vec::new();
+        data.extend_from_slice(b"MThd");
+        data.extend_from_slice(&6u32.to_be_bytes());
+        data.extend_from_slice(&1u16.to_be_bytes()); // format 1
+        data.extend_from_slice(&1u16.to_be_bytes()); // 1 track
+        data.extend_from_slice(&96u16.to_be_bytes()); // division
+        data.extend_from_slice(b"MTrk");
+        data.extend_from_slice(&0u32.to_be_bytes());
+        data
+    }
+
+    /// Reproduce the synthetic MKF layout that `pal-launcher`'s
+    /// `load_scattered_midi` builds, then verify the existing MKF and MIDI
+    /// parsers accept it. Mirrors: chunk 0 is an empty end-marker, chunk `id`
+    /// holds song `id`; `table_size = (max_id + 2) * 4`.
+    fn synthetic_scattered_mkf(songs: &[(u16, Vec<u8>)]) -> Vec<u8> {
+        let max_id = songs.len(); // songs are 1..=max_id, contiguous for the test
+        let table_size = (max_id + 2) * 4;
+        let by_id: std::collections::BTreeMap<u16, &Vec<u8>> =
+            songs.iter().map(|(id, bytes)| (*id, bytes)).collect();
+        let mut offsets: Vec<u32> = vec![table_size as u32]; // validator anchor
+        let mut cursor = table_size as u32;
+        offsets.push(cursor); // chunk 0 start == end (empty)
+        for id in 1..=(max_id as u16) {
+            if let Some(bytes) = by_id.get(&id) {
+                cursor += bytes.len() as u32;
+            }
+            offsets.push(cursor); // end of chunk `id`
+        }
+        let mut data = Vec::new();
+        for id in 1..=(max_id as u16) {
+            if let Some(bytes) = by_id.get(&id) {
+                data.extend_from_slice(bytes);
+            }
+        }
+        let mut mkf = Vec::with_capacity(offsets.len() * 4 + data.len());
+        for offset in offsets {
+            mkf.extend_from_slice(&offset.to_le_bytes());
+        }
+        mkf.extend_from_slice(&data);
+        mkf
+    }
+
+    #[test]
+    fn synthetic_mkf_maps_scattered_ids_to_dense_chunks() {
+        // Songs 1 and 2; chunk 0 is the empty end-marker, chunk `id` holds song `id`.
+        let song1 = minimal_midi();
+        let song2 = minimal_midi();
+        let mkf = synthetic_scattered_mkf(&[(1, song1.clone()), (2, song2.clone())]);
+
+        let archive = MkfArchive::new(&mkf).expect("synthetic mkf parses");
+        // table_size = (2+2)*4 = 16 => chunk_count = (16-4)/4 = 3.
+        assert_eq!(archive.chunk_count(), 3);
+        assert!(archive.read_chunk(0).unwrap().is_empty());
+        assert_eq!(archive.read_chunk(1), Some(song1.as_slice()));
+        assert_eq!(archive.read_chunk(2), Some(song2.as_slice()));
+        // Both songs are valid MIDI through the existing parser.
+        assert!(MidiSong::parse(archive.read_chunk(1).unwrap()).is_some());
+        assert!(MidiSong::parse(archive.read_chunk(2).unwrap()).is_some());
+    }
+}

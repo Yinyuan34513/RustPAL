@@ -7,6 +7,7 @@ pub(super) enum CommandMode {
     Run,
     CheckAssets,
     SceneEditor { scene: u16 },
+    Launcher,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,6 +15,7 @@ pub(super) struct Command {
     pub(super) mode: CommandMode,
     pub(super) music_backend: MusicBackend,
     pub(super) sound_font_path: Option<PathBuf>,
+    pub(super) data_dir: Option<PathBuf>,
 }
 
 impl Command {
@@ -22,10 +24,13 @@ impl Command {
             mode: CommandMode::Run,
             music_backend: MusicBackend::Midi,
             sound_font_path: None,
+            data_dir: None,
         };
         let mut music_backend_seen = false;
         let mut scene_editor_seen = false;
         let mut scene_number = None;
+        let mut data_dir_seen = false;
+        let mut launcher_seen = false;
 
         for argument in arguments {
             if argument == "--check-assets" {
@@ -33,6 +38,12 @@ impl Command {
                     return Err("only one command mode may be specified".into());
                 }
                 command.mode = CommandMode::CheckAssets;
+            } else if argument == "--launcher" {
+                if command.mode != CommandMode::Run || launcher_seen {
+                    return Err("only one command mode may be specified".into());
+                }
+                launcher_seen = true;
+                command.mode = CommandMode::Launcher;
             } else if argument == "--scene-editor" {
                 if command.mode != CommandMode::Run || scene_editor_seen {
                     return Err("only one command mode may be specified".into());
@@ -67,6 +78,15 @@ impl Command {
                     return Err("--sound-font requires a path".into());
                 }
                 command.sound_font_path = Some(PathBuf::from(value));
+            } else if let Some(value) = argument.strip_prefix("--data-dir=") {
+                if data_dir_seen {
+                    return Err("--data-dir was specified more than once".into());
+                }
+                if value.is_empty() {
+                    return Err("--data-dir requires a path".into());
+                }
+                command.data_dir = Some(PathBuf::from(value));
+                data_dir_seen = true;
             } else {
                 return Err(format!("unknown argument: {argument}"));
             }
@@ -81,6 +101,11 @@ impl Command {
             && (music_backend_seen || command.sound_font_path.is_some())
         {
             return Err("music options are not available in scene-editor mode".into());
+        }
+        if command.mode == CommandMode::Launcher
+            && (music_backend_seen || command.sound_font_path.is_some())
+        {
+            return Err("music options are not available in launcher mode".into());
         }
         Ok(command)
     }
@@ -98,6 +123,7 @@ mod tests {
                 mode: CommandMode::Run,
                 music_backend: MusicBackend::Midi,
                 sound_font_path: None,
+                data_dir: None,
             }
         );
         assert_eq!(
@@ -141,5 +167,32 @@ mod tests {
         assert!(Command::parse(["--sound-font=".to_string()]).is_err());
         assert!(Command::parse(["--music=midi".to_string(), "--music=rix".to_string()]).is_err());
         assert!(Command::parse(["--scene-editor".to_string(), "--music=rix".to_string()]).is_err());
+    }
+
+    #[test]
+    fn parses_data_dir_option() {
+        let command = Command::parse(["--data-dir=/tmp/pal-data".to_string()]).unwrap();
+        assert_eq!(command.data_dir, Some(PathBuf::from("/tmp/pal-data")));
+        assert_eq!(command.mode, CommandMode::Run);
+        assert!(Command::parse(["--data-dir=".to_string()]).is_err());
+        assert!(
+            Command::parse(["--data-dir=/a".to_string(), "--data-dir=/b".to_string()]).is_err()
+        );
+        assert!(Command::parse(["--data-dir".to_string()]).is_err());
+    }
+
+    #[test]
+    fn parses_launcher_mode() {
+        let command = Command::parse(["--launcher".to_string()]).unwrap();
+        assert_eq!(command.mode, CommandMode::Launcher);
+        assert!(Command::parse(["--launcher".to_string(), "--launcher".to_string()]).is_err());
+        assert!(Command::parse(["--launcher".to_string(), "--check-assets".to_string()]).is_err());
+        assert!(Command::parse(["--launcher".to_string(), "--music=rix".to_string()]).is_err());
+        assert_eq!(
+            Command::parse(["--launcher".to_string(), "--data-dir=/tmp/pal".to_string()])
+                .unwrap()
+                .mode,
+            CommandMode::Launcher
+        );
     }
 }

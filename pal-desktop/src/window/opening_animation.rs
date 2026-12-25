@@ -1,5 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use pal_assets::avi::{self, AviFile};
 use pal_assets::fbp::{FbpArchive, FBP_HEIGHT, FBP_PIXELS, FBP_WIDTH};
 use pal_assets::palette::{Palette, PaletteSet};
 use pal_assets::rle::RleBitmap;
@@ -34,11 +35,174 @@ pub(super) enum OpeningAnimationAction {
     None,
     PlayTitleMusic,
     StopTitleMusic,
+    /// Win95/98 `1.avi` trademark cutscene should start (caller plays its audio).
+    PlayAvi,
+    /// Win95/98 `2.avi` splash cutscene should start (caller plays its audio).
+    PlayAviSplash,
     Finished,
+}
+
+/// Win95/98 CRAM cutscene playback state.
+///
+/// Cutscenes replace the corresponding DOS screens when present (SDLPAL
+/// `PAL_TrademarkScreen` tries `1.avi`, `PAL_SplashScreen` tries `2.avi`);
+/// frames are decoded lazily per frame to RGB565 -> RGBA truecolor written
+/// straight to the framebuffer, matching SDL PAL's 16-bit surface depth swap.
+/// Lazy decoding keeps startup fast and memory bounded (5.avi alone holds
+/// ~4600 frames). The `01wb` PCM audio blocks are collected at construction
+/// and handed to the caller for playback.
+pub(crate) struct AviPlayer {
+    avi: AviFile,
+    /// CRAM chunk offsets for 00dc video frames, in movi order.
+    video_chunks: Vec<Vec<u8>>,
+    /// Raw 8-bit mono PCM audio blocks (01wb chunks) in movi order.
+    audio_blocks: Vec<Vec<u8>>,
+    /// Audio stream descriptor from the AVI header, when present.
+    audio: Option<pal_assets::avi::AviAudioInfo>,
+    /// Frame display interval in milliseconds (from `avih`, 0 -> 66 ms).
+    frame_ms: u32,
+    accumulator_ms: u32,
+    frame_index: usize,
+    /// Current frame converted to 320x200 RGBA (decoded lazily).
+    current_rgba: Vec<u8>,
+    /// Set when the player skips to the end (menu/search key or queue drain).
+    skipped: bool,
+}
+
+impl AviPlayer {
+    fn new(avi: AviFile) -> Option<Self> {
+        let audio = avi.audio();
+        let mut player = Self {
+            avi,
+            video_chunks: Vec::new(),
+            audio_blocks: Vec::new(),
+            audio,
+            frame_ms: 66,
+            accumulator_ms: 0,
+            frame_index: 0,
+            current_rgba: Vec::new(),
+            skipped: false,
+        };
+        while let Some((tag, chunk)) = player.avi.next_chunk() {
+            if tag == *b"00dc" && !chunk.is_empty() {
+                player.video_chunks.push(chunk.to_vec());
+            } else if tag == *b"01wb" {
+                player.audio_blocks.push(chunk.to_vec());
+            }
+        }
+        if player.video_chunks.is_empty() {
+            return None;
+        }
+        let microsec = player.avi.microsec_per_frame();
+        if microsec > 0 {
+            player.frame_ms = microsec.div_ceil(1000).max(1);
+        }
+        player.current_rgba = player.decode_frame(0)?;
+        Some(player)
+    }
+
+    /// Decode one CRAM chunk to a 320x200 RGBA framebuffer.
+    fn decode_frame(&self, index: usize) -> Option<Vec<u8>> {
+        let video = self.avi.video();
+        let chunk = self.video_chunks.get(index)?;
+        let frame = avi::decode_cram_frame_rgb565(chunk, video.width, video.height)?;
+        avi::rgb565_to_rgba(&frame, video.width, video.height)
+    }
+
+    /// Advance playback by `elapsed_ms`; returns true when the frame changed.
+    fn update(&mut self, elapsed_ms: u32) -> bool {
+        if self.frame_index + 1 >= self.video_chunks.len() {
+            return false;
+        }
+        self.accumulator_ms = self.accumulator_ms.saturating_add(elapsed_ms);
+        let mut changed = false;
+        while self.accumulator_ms >= self.frame_ms && self.frame_index + 1 < self.video_chunks.len()
+        {
+            self.accumulator_ms -= self.frame_ms;
+            self.frame_index += 1;
+            changed = true;
+        }
+        if changed {
+            self.current_rgba = self.decode_frame(self.frame_index).unwrap_or_default();
+        }
+        changed
+    }
+
+    fn is_finished(&self) -> bool {
+        self.skipped || self.frame_index + 1 >= self.video_chunks.len()
+    }
+
+    fn current_rgba(&self) -> &[u8] {
+        &self.current_rgba
+    }
+
+    /// Mark the cutscene as skipped; playback ends on the next check.
+    pub(crate) fn set_skipped(&mut self, skipped: bool) {
+        self.skipped = skipped;
+    }
+
+    /// Whether the cutscene was skipped by the player.
+    pub(crate) fn is_skipped(&self) -> bool {
+        self.skipped
+    }
+
+    /// Audio stream descriptor and PCM blocks for the caller to play.
+    pub(crate) fn audio(&self) -> (Option<pal_assets::avi::AviAudioInfo>, &[Vec<u8>]) {
+        (self.audio, &self.audio_blocks)
+    }
+}
+
+impl OpeningAnimation {
+    /// Audio of the trademark cutscene (`1.avi`), for the caller to start.
+    pub(super) fn avi_audio(&self) -> Option<(pal_assets::avi::AviAudioInfo, Vec<Vec<u8>>)> {
+        let player = self.avi.as_ref()?;
+        let (audio, blocks) = player.audio();
+        Some((audio?, blocks.to_vec()))
+    }
+
+    /// Audio of the splash cutscene (`2.avi`), for the caller to start.
+    pub(super) fn avi_splash_audio(&self) -> Option<(pal_assets::avi::AviAudioInfo, Vec<Vec<u8>>)> {
+        let player = self.avi_splash.as_ref()?;
+        let (audio, blocks) = player.audio();
+        Some((audio?, blocks.to_vec()))
+    }
+
+    /// Build a cutscene player from a parsed AVI, for the app-level cutscene
+    /// queue (`3.avi` .. `6.avi`). Returns `None` when the file has no video.
+    pub(super) fn avi_player(avi: AviFile) -> Option<AviPlayer> {
+        AviPlayer::new(avi)
+    }
+
+    /// Audio of an arbitrary cutscene player, for the caller to start.
+    pub(super) fn avi_player_audio(
+        player: &AviPlayer,
+    ) -> Option<(pal_assets::avi::AviAudioInfo, Vec<Vec<u8>>)> {
+        let (audio, blocks) = player.audio();
+        Some((audio?, blocks.to_vec()))
+    }
+
+    /// Advance one cutscene player; returns true when the frame changed.
+    pub(super) fn avi_player_update(player: &mut AviPlayer, elapsed_ms: u32) -> bool {
+        player.update(elapsed_ms)
+    }
+
+    /// Whether one cutscene player has finished.
+    pub(super) fn avi_player_finished(player: &AviPlayer) -> bool {
+        player.is_finished()
+    }
+
+    /// Current RGBA frame of one cutscene player for truecolor presentation.
+    pub(super) fn avi_player_rgba(player: &AviPlayer) -> &[u8] {
+        player.current_rgba()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpeningAnimationPhase {
+    /// Win95/98 `1.avi` cutscene (truecolor), played before the RNG trademark.
+    Avi,
+    /// Win95/98 `2.avi` splash cutscene (truecolor), played before the FBP splash.
+    AviSplash,
     Trademark {
         next_frame: usize,
         frame_accumulator_ms: u32,
@@ -73,6 +237,14 @@ struct Crane {
 
 /// The DOS startup sequence from `PAL_TrademarkScreen` and `PAL_SplashScreen`.
 pub(super) struct OpeningAnimation {
+    /// Win95/98 `1.avi` cutscene, played as a truecolor trademark pre-phase
+    /// when present (SDLPAL tries `1.avi` before the RNG trademark).
+    avi: Option<AviPlayer>,
+    /// Whether the `1.avi` audio has already been requested by the caller.
+    avi_audio_started: bool,
+    /// Win95/98 `2.avi` cutscene, played as a truecolor splash when present
+    /// (SDLPAL tries `2.avi` before the FBP splash screen).
+    avi_splash: Option<AviPlayer>,
     phase: OpeningAnimationPhase,
     trademark_frame_count: usize,
     trademark_canvas: Vec<u8>,
@@ -93,6 +265,8 @@ impl OpeningAnimation {
         fbp: &FbpArchive,
         rng: &RngArchive,
         sprites: &RoleSprites,
+        avi: Option<AviFile>,
+        avi_splash: Option<AviFile>,
     ) -> Result<Self, String> {
         let animation = rng
             .animation(TRADEMARK_ANIMATION)
@@ -144,6 +318,8 @@ impl OpeningAnimation {
             .map_or(1, |duration| duration.as_secs() as u32)
             .max(1);
         Ok(Self::new(
+            avi.and_then(AviPlayer::new),
+            avi_splash.and_then(AviPlayer::new),
             trademark_frame_count,
             trademark_canvas,
             splash_up,
@@ -156,6 +332,8 @@ impl OpeningAnimation {
 
     #[allow(clippy::too_many_arguments)]
     fn new(
+        avi: Option<AviPlayer>,
+        avi_splash: Option<AviPlayer>,
         trademark_frame_count: usize,
         trademark_canvas: Vec<u8>,
         splash_up: Vec<u8>,
@@ -171,7 +349,11 @@ impl OpeningAnimation {
             frame: random.range(0, i32::try_from(crane_frames.len().min(9) - 1).unwrap_or(0))
                 as usize,
         });
-        let phase = if trademark_frame_count > 1 {
+        // Win95/98 plays the 1.avi cutscene first; the RNG trademark only runs
+        // when no AVI is available (SDLPAL PAL_TrademarkScreen ordering).
+        let phase = if avi.is_some() {
+            OpeningAnimationPhase::Avi
+        } else if trademark_frame_count > 1 {
             OpeningAnimationPhase::Trademark {
                 next_frame: 1,
                 frame_accumulator_ms: 0,
@@ -182,6 +364,9 @@ impl OpeningAnimation {
             }
         };
         Self {
+            avi,
+            avi_audio_started: false,
+            avi_splash,
             phase,
             trademark_frame_count,
             trademark_canvas,
@@ -204,8 +389,72 @@ impl OpeningAnimation {
         input: GameInput,
         rng: &RngArchive,
     ) -> Result<(bool, OpeningAnimationAction), String> {
+        // The first update of the 1.avi trademark phase asks the caller to
+        // start its PCM audio (SDLPAL feeds 01wb blocks during playback).
+        let start_action = if self.phase == OpeningAnimationPhase::Avi && !self.avi_audio_started {
+            self.avi_audio_started = true;
+            Some(OpeningAnimationAction::PlayAvi)
+        } else {
+            None
+        };
         let phase = std::mem::replace(&mut self.phase, OpeningAnimationPhase::Finished);
         let (next_phase, changed, action) = match phase {
+            OpeningAnimationPhase::Avi => {
+                // Win95/98 cutscene: advance frames on its own clock; a skipped
+                // or finished AVI falls through to the trademark hold.
+                let mut next = OpeningAnimationPhase::TrademarkHold {
+                    remaining_ms: TRADEMARK_HOLD_MS,
+                };
+                let mut changed = false;
+                if let Some(player) = self.avi.as_mut() {
+                    if input.confirm || input.cancel {
+                        // SDLPAL skips the cutscene on menu/search keys.
+                        next = OpeningAnimationPhase::TrademarkHold { remaining_ms: 0 };
+                    } else {
+                        changed = player.update(elapsed_ms);
+                        next = if player.is_finished() {
+                            OpeningAnimationPhase::TrademarkHold { remaining_ms: 0 }
+                        } else {
+                            OpeningAnimationPhase::Avi
+                        };
+                    }
+                }
+                // When 1.avi ends, hand off to the 2.avi splash cutscene when
+                // present; otherwise fall through to the trademark hold.
+                let action = if matches!(next, OpeningAnimationPhase::TrademarkHold { .. })
+                    && self.avi_splash.is_some()
+                {
+                    self.phase = OpeningAnimationPhase::AviSplash;
+                    OpeningAnimationAction::PlayAviSplash
+                } else {
+                    OpeningAnimationAction::None
+                };
+                (next, changed, action)
+            }
+            OpeningAnimationPhase::AviSplash => {
+                // Win95/98 `2.avi` replaces the FBP splash; finish or skip to
+                // the palette-fade splash phase.
+                let mut next = OpeningAnimationPhase::Splash;
+                let mut changed = false;
+                if let Some(player) = self.avi_splash.as_mut() {
+                    if input.confirm || input.cancel {
+                        next = OpeningAnimationPhase::Splash;
+                    } else {
+                        changed = player.update(elapsed_ms);
+                        next = if player.is_finished() {
+                            OpeningAnimationPhase::Splash
+                        } else {
+                            OpeningAnimationPhase::AviSplash
+                        };
+                    }
+                }
+                let action = if next == OpeningAnimationPhase::Splash {
+                    OpeningAnimationAction::PlayTitleMusic
+                } else {
+                    OpeningAnimationAction::None
+                };
+                (next, changed, action)
+            }
             OpeningAnimationPhase::Trademark {
                 mut next_frame,
                 mut frame_accumulator_ms,
@@ -378,6 +627,9 @@ impl OpeningAnimation {
             ),
         };
         self.phase = next_phase;
+        // The 1.avi audio start takes priority on the first frame; later
+        // actions (splash handoff, music) proceed normally.
+        let action = start_action.unwrap_or(action);
         Ok((changed, action))
     }
 
@@ -386,6 +638,26 @@ impl OpeningAnimation {
         renderer: &mut Renderer,
         palettes: &[PaletteSet],
     ) -> Result<(), String> {
+        // Win95/98 cutscenes render as truecolor (SDLPAL swaps the screen to a
+        // 16-bit surface during AVI playback); bypass the indexed palette.
+        if matches!(
+            self.phase,
+            OpeningAnimationPhase::Avi | OpeningAnimationPhase::AviSplash
+        ) {
+            let player = match self.phase {
+                OpeningAnimationPhase::Avi => self.avi.as_ref(),
+                OpeningAnimationPhase::AviSplash => self.avi_splash.as_ref(),
+                _ => None,
+            };
+            let Some(player) = player else {
+                return Err("AVI cutscene player is missing".to_owned());
+            };
+            if !renderer.replace_screen(player.current_rgba()) {
+                return Err("AVI cutscene frame has the wrong size".to_owned());
+            }
+            renderer.apply_brightness(self.brightness());
+            return Ok(());
+        }
         if self.is_trademark_phase() {
             let palette = palettes
                 .get(TRADEMARK_PALETTE)
@@ -437,6 +709,7 @@ impl OpeningAnimation {
 
     fn brightness(&self) -> u8 {
         match self.phase {
+            OpeningAnimationPhase::Avi | OpeningAnimationPhase::AviSplash => 64,
             OpeningAnimationPhase::Trademark { .. }
             | OpeningAnimationPhase::TrademarkHold { .. } => 64,
             OpeningAnimationPhase::TrademarkFadeOut { elapsed_ms }
@@ -545,6 +818,9 @@ mod tests {
 
     fn opening_animation(phase: OpeningAnimationPhase) -> OpeningAnimation {
         OpeningAnimation {
+            avi: None,
+            avi_audio_started: false,
+            avi_splash: None,
             phase,
             trademark_frame_count: 1,
             trademark_canvas: vec![1; RNG_FRAME_PIXELS],

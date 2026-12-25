@@ -1,7 +1,7 @@
 //! PAL sprite offset-table parser.
 
 use crate::rle::RleBitmap;
-use crate::yj1;
+use crate::yj2;
 
 /// A sprite containing raw RLE frames.
 #[derive(Debug, Clone)]
@@ -82,9 +82,11 @@ fn sprite_frame_offset(data: &[u8], frame: usize) -> Option<usize> {
     })
 }
 
-/// Parse a sprite from a YJ_1-compressed GOP chunk, as used by `MGO.MKF`.
+/// Parse a sprite from a compressed GOP chunk, as used by `MGO.MKF`.
+///
+/// Accepts both YJ_1 (DOS) and YJ2 (Win95/98) streams via auto-detection.
 pub fn sprite_from_yj1_chunk(data: &[u8]) -> Option<Sprite> {
-    let decompressed = yj1::decompress(data)?;
+    let decompressed = yj2::decompress_chunk(data)?;
     Sprite::from_gop_chunk(&decompressed)
 }
 

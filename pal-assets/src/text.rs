@@ -1,21 +1,62 @@
-//! Traditional Chinese text and bitmap-font resources used by PAL.
+//! Traditional and Simplified Chinese text and bitmap-font resources used by PAL.
 
 use std::collections::BTreeMap;
+
+use crate::gbfont::{GB_FONT_CODES, GB_FONT_GLYPHS};
 
 const DEFAULT_WORD_LENGTH: usize = 10;
 const FONT_DATA_OFFSET: usize = 0x682;
 const GLYPH_SIZE: usize = 30;
 
-/// One 16x15 monochrome glyph from `WOR16.FON`.
+/// Text encoding detected from the game data directory.
+///
+/// DOS releases store text as Big5 (Traditional); Win95/98 releases store it
+/// as GB2312 (Simplified). The code page decides how multi-byte text is
+/// split into glyph keys at render time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CodePage {
+    /// Traditional Chinese (DOS releases). Glyph keys are raw Big5 codes.
+    #[default]
+    Big5,
+    /// Simplified Chinese (Win95/98 releases). Glyph keys are Unicode code
+    /// points converted from the raw GB2312 bytes.
+    Gb2312,
+}
+
+/// Decode one GB2312/GBK two-byte sequence to its Unicode code point.
+///
+/// Returns `None` for incomplete or invalid sequences. GB2312 lead bytes are
+/// `0xA1..=0xF7`; the trail byte decides validity. Decoding goes through
+/// `encoding_rs::GBK` (a GB2312 superset) so the result matches the platform
+/// decoder used elsewhere in the desktop layer.
+pub fn gb2312_code(lead: u8, trail: u8) -> Option<u16> {
+    if !(0xA1..=0xF7).contains(&lead) || !(0xA1..=0xFE).contains(&trail) {
+        return None;
+    }
+    let bytes = [lead, trail];
+    let (decoded, _, had_errors) = encoding_rs::GBK.decode(&bytes);
+    if had_errors {
+        return None;
+    }
+    let code_point = decoded.chars().next()? as u32;
+    u16::try_from(code_point).ok()
+}
+
+/// One 16x15 monochrome glyph from `WOR16.FON` or the built-in GB2312 font.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FontGlyph {
     pub rows: [[u8; 2]; 15],
 }
 
-/// Big5 code-to-glyph mapping assembled from `WOR16.ASC` and `WOR16.FON`.
+/// Code-page-aware glyph mapping.
+///
+/// Big5 fonts key glyphs by the raw Big5 code; GB2312 fonts key glyphs by the
+/// Unicode code point. `code_page()` lets the renderer decode text bytes into
+/// the right key space without knowing the source format.
 #[derive(Debug)]
 pub struct BitmapFont {
     glyphs: BTreeMap<u16, FontGlyph>,
+    code_page: CodePage,
 }
 
 impl BitmapFont {
@@ -43,11 +84,50 @@ impl BitmapFont {
             }
             glyphs.insert(code, FontGlyph { rows });
         }
-        Some(Self { glyphs })
+        Some(Self {
+            glyphs,
+            code_page: CodePage::Big5,
+        })
     }
 
-    pub fn glyph(&self, big5_code: u16) -> Option<&FontGlyph> {
-        self.glyphs.get(&big5_code)
+    /// Build the built-in Simplified Chinese font from the generated GB2312
+    /// glyph table. Source glyphs are 16x16 (32 bytes); the trailing row is
+    /// dropped to match the renderer's 16x15 geometry.
+    pub fn from_gb2312() -> Self {
+        let mut glyphs = BTreeMap::new();
+        for (index, code) in GB_FONT_CODES.iter().enumerate() {
+            let bytes = &GB_FONT_GLYPHS[index * 32..index * 32 + 30];
+            let mut rows = [[0; 2]; 15];
+            for (row, source) in rows.iter_mut().zip(bytes.chunks_exact(2)) {
+                row.copy_from_slice(source);
+            }
+            glyphs.insert(*code, FontGlyph { rows });
+        }
+        Self {
+            glyphs,
+            code_page: CodePage::Gb2312,
+        }
+    }
+
+    /// Look up one glyph by its code-page key (Big5 code or Unicode point).
+    pub fn glyph(&self, code: u16) -> Option<&FontGlyph> {
+        self.glyphs.get(&code)
+    }
+
+    /// Decode one multi-byte sequence according to this font's code page and
+    /// look up the glyph. Big5 fonts key glyphs by the raw two-byte code;
+    /// GB2312 fonts key glyphs by the Unicode code point decoded from the
+    /// bytes. Returns `None` for incomplete or invalid sequences.
+    pub fn glyph_for_bytes(&self, lead: u8, trail: u8) -> Option<&FontGlyph> {
+        match self.code_page {
+            CodePage::Big5 => self.glyphs.get(&u16::from_be_bytes([lead, trail])),
+            CodePage::Gb2312 => gb2312_code(lead, trail).and_then(|code| self.glyphs.get(&code)),
+        }
+    }
+
+    /// The text encoding this font's glyph keys belong to.
+    pub fn code_page(&self) -> CodePage {
+        self.code_page
     }
 
     pub fn glyph_count(&self) -> usize {

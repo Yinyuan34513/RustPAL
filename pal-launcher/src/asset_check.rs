@@ -16,7 +16,8 @@ use pal_desktop::window::{
 };
 
 use crate::assets::{
-    load_runtime_scene, load_runtime_scene_with_map, validate_music, validate_sound_effects,
+    load_runtime_scene, load_runtime_scene_with_map, read_data_file, validate_music,
+    validate_sound_effects,
 };
 use crate::bootstrap::BootstrappedGame;
 use crate::{SCREEN_HEIGHT, SCREEN_WIDTH};
@@ -162,7 +163,7 @@ pub(super) fn check_assets(boot: BootstrappedGame) {
         voc_sample_rates.len() > 1 && voc_sample_lengths.len() > 1,
         "VOC.MKF does not exercise rate and length variants"
     );
-    let rng_data = std::fs::read(data_dir.join("RNG.MKF")).expect("failed to read RNG.MKF");
+    let rng_data = read_data_file(&data_dir, "RNG.MKF").expect("failed to read RNG.MKF");
     let rng_archive = RngArchive::new(&rng_data).expect("invalid RNG.MKF archive");
     let mut rng_frame_count = 0usize;
     let mut rng_non_empty_frames = 0usize;
@@ -198,7 +199,7 @@ pub(super) fn check_assets(boot: BootstrappedGame) {
         rng_non_empty_frames > 0,
         "RNG.MKF animations never produce a non-empty framebuffer"
     );
-    let fbp_data = std::fs::read(data_dir.join("FBP.MKF")).expect("failed to read FBP.MKF");
+    let fbp_data = read_data_file(&data_dir, "FBP.MKF").expect("failed to read FBP.MKF");
     let fbp_archive = FbpArchive::new(&fbp_data).expect("invalid FBP.MKF archive");
     let mut fbp_frame_count = 0usize;
     for frame_index in 0..fbp_archive.len() {
@@ -428,106 +429,115 @@ pub(super) fn check_assets(boot: BootstrappedGame) {
             "ending effect MGO sprite {sprite} contains an invalid frame"
         );
     }
-    assert_eq!(
-        ending_animation_scripts, 1,
-        "real scripts no longer match DOS ending-animation coverage"
-    );
-    for picture in [61usize, 62] {
+    // DOS coverage baselines are calibrated against the DOS (Big5) data set.
+    // Win95/98 packages ship different script tables, so only enforce them for
+    // the DOS code page; GB2312 data still runs every format check above.
+    let dos_coverage_baseline = font.code_page() == pal_assets::text::CodePage::Big5;
+    if dos_coverage_baseline {
+        assert_eq!(
+            ending_animation_scripts, 1,
+            "real scripts no longer match DOS ending-animation coverage"
+        );
+        for picture in [61usize, 62] {
+            assert!(
+                fbp_archive.frame(picture).is_some(),
+                "ending animation references unavailable FBP picture {picture}"
+            );
+        }
+        for (sprite, required_frames) in [(571usize, 2usize), (572, 4)] {
+            assert!(
+                (0..required_frames)
+                    .all(|frame| role_sprites.decode_frame(sprite, frame).is_some()),
+                "ending animation MGO sprite {sprite} lacks {required_frames} valid frames"
+            );
+        }
         assert!(
-            fbp_archive.frame(picture).is_some(),
-            "ending animation references unavailable FBP picture {picture}"
+            fbp_script_references > 0,
+            "scripts contain no FBP picture references"
+        );
+        assert!(
+            fbp_black_fallbacks > 0,
+            "scripts do not exercise the FBP black-screen fallback"
+        );
+        assert!(
+            enemy_turn_jumps > 0,
+            "scripts do not exercise the enemy-turn condition"
+        );
+        assert!(
+            player_confusion_scripts > 0 && player_haste_scripts > 0,
+            "scripts do not exercise player confusion and haste statuses"
+        );
+        assert!(
+            simulated_magic_scripts > 0
+                && mp_scaled_magic_scripts > 0
+                && cash_scaled_magic_scripts > 0,
+            "scripts do not exercise simulated and dynamically scaled magic"
+        );
+        assert_eq!(
+            thrown_weapon_scripts, 32,
+            "real scripts no longer match the expected weapon-throw coverage"
+        );
+        assert_eq!(
+            (temporary_stat_scripts, temporary_sprite_scripts),
+            (14, 1),
+            "real scripts no longer match temporary player-effect coverage"
+        );
+        assert_eq!(
+            (
+                divide_enemy_scripts,
+                summon_enemy_scripts,
+                transform_enemy_scripts,
+            ),
+            (2, 32, 4),
+            "real scripts no longer match dynamic enemy behavior coverage"
+        );
+        assert_eq!(
+            (
+                pause_chase_scripts,
+                speed_chase_scripts,
+                level_up_scripts,
+                halve_cash_scripts,
+                set_object_script_scripts,
+            ),
+            (1, 1, 1, 1, 3),
+            "real scripts no longer match chase, level-up, cash and object-script coverage"
+        );
+        assert!(
+            player_sprite_scripts > 0,
+            "real scripts contain no player-sprite changes"
+        );
+        assert_eq!(
+            (outside_zone_scripts, cd_music_scripts),
+            (2, 6),
+            "real scripts no longer match object-zone and CD fallback coverage"
+        );
+        assert!(
+            looped_music_scripts > 0 && single_play_music_scripts > 0 && faded_music_scripts > 0,
+            "real scripts do not exercise looped, single-play and faded music"
+        );
+        assert_eq!(
+            (
+                collect_enemy_scripts,
+                transmute_scripts,
+                hide_battle_scripts,
+                steal_enemy_scripts,
+                auto_battle_scripts,
+            ),
+            (1, 1, 1, 1, 1),
+            "real scripts no longer match collection, hiding, stealing and auto-battle coverage"
+        );
+        battle_blow_amounts.sort_unstable();
+        assert_eq!(
+            battle_blow_amounts,
+            [-3, -2],
+            "real scripts no longer match signed magic-blow coverage"
+        );
+        assert_eq!(
+            player_magic_animation_players,
+            [2],
+            "real scripts no longer match player magic-animation coverage"
         );
     }
-    for (sprite, required_frames) in [(571usize, 2usize), (572, 4)] {
-        assert!(
-            (0..required_frames).all(|frame| role_sprites.decode_frame(sprite, frame).is_some()),
-            "ending animation MGO sprite {sprite} lacks {required_frames} valid frames"
-        );
-    }
-    assert!(
-        fbp_script_references > 0,
-        "scripts contain no FBP picture references"
-    );
-    assert!(
-        fbp_black_fallbacks > 0,
-        "scripts do not exercise the FBP black-screen fallback"
-    );
-    assert!(
-        enemy_turn_jumps > 0,
-        "scripts do not exercise the enemy-turn condition"
-    );
-    assert!(
-        player_confusion_scripts > 0 && player_haste_scripts > 0,
-        "scripts do not exercise player confusion and haste statuses"
-    );
-    assert!(
-        simulated_magic_scripts > 0 && mp_scaled_magic_scripts > 0 && cash_scaled_magic_scripts > 0,
-        "scripts do not exercise simulated and dynamically scaled magic"
-    );
-    assert_eq!(
-        thrown_weapon_scripts, 32,
-        "real scripts no longer match the expected weapon-throw coverage"
-    );
-    assert_eq!(
-        (temporary_stat_scripts, temporary_sprite_scripts),
-        (14, 1),
-        "real scripts no longer match temporary player-effect coverage"
-    );
-    assert_eq!(
-        (
-            divide_enemy_scripts,
-            summon_enemy_scripts,
-            transform_enemy_scripts,
-        ),
-        (2, 32, 4),
-        "real scripts no longer match dynamic enemy behavior coverage"
-    );
-    assert_eq!(
-        (
-            pause_chase_scripts,
-            speed_chase_scripts,
-            level_up_scripts,
-            halve_cash_scripts,
-            set_object_script_scripts,
-        ),
-        (1, 1, 1, 1, 3),
-        "real scripts no longer match chase, level-up, cash and object-script coverage"
-    );
-    assert!(
-        player_sprite_scripts > 0,
-        "real scripts contain no player-sprite changes"
-    );
-    assert_eq!(
-        (outside_zone_scripts, cd_music_scripts),
-        (2, 6),
-        "real scripts no longer match object-zone and CD fallback coverage"
-    );
-    assert!(
-        looped_music_scripts > 0 && single_play_music_scripts > 0 && faded_music_scripts > 0,
-        "real scripts do not exercise looped, single-play and faded music"
-    );
-    assert_eq!(
-        (
-            collect_enemy_scripts,
-            transmute_scripts,
-            hide_battle_scripts,
-            steal_enemy_scripts,
-            auto_battle_scripts,
-        ),
-        (1, 1, 1, 1, 1),
-        "real scripts no longer match collection, hiding, stealing and auto-battle coverage"
-    );
-    battle_blow_amounts.sort_unstable();
-    assert_eq!(
-        battle_blow_amounts,
-        [-3, -2],
-        "real scripts no longer match signed magic-blow coverage"
-    );
-    assert_eq!(
-        player_magic_animation_players,
-        [2],
-        "real scripts no longer match player magic-animation coverage"
-    );
     let (usable_item_definitions, throwable_item_definitions) = (0..global_objects.len())
         .filter_map(|index| global_objects.get(u16::try_from(index).ok()?))
         .fold((0usize, 0usize), |(usable, throwable), object| {
@@ -660,19 +670,24 @@ pub(super) fn check_assets(boot: BootstrappedGame) {
         speed_controls > 0 && terminal_controls > 0 && icon_controls > 0,
         "M.MSG does not exercise all supported dialog timing and icon controls"
     );
-    let opening_inn_dialog = [1903usize, 1904, 1905, 1906].map(|message_id| {
-        text.message(message_id)
-            .unwrap_or_else(|| panic!("M.MSG is missing message {message_id}"))
-    });
-    assert!(
-        opening_inn_dialog[0].ends_with(&[0xa1, 0x47]),
-        "message 1903 is no longer the expected speaker title"
-    );
-    assert_eq!(
-        opening_inn_dialog[2].len(),
-        28,
-        "message 1905 must remain one 14-glyph, 224-pixel source line"
-    );
+    // DOS dialog content baselines are calibrated against the DOS (Big5) M.MSG.
+    // Win95/98 packages ship different message text, so only enforce these for
+    // the DOS code page.
+    if dos_coverage_baseline {
+        let opening_inn_dialog = [1903usize, 1904, 1905, 1906].map(|message_id| {
+            text.message(message_id)
+                .unwrap_or_else(|| panic!("M.MSG is missing message {message_id}"))
+        });
+        assert!(
+            opening_inn_dialog[0].ends_with(&[0xa1, 0x47]),
+            "message 1903 is no longer the expected speaker title"
+        );
+        assert_eq!(
+            opening_inn_dialog[2].len(),
+            28,
+            "message 1905 must remain one 14-glyph, 224-pixel source line"
+        );
+    }
     render_tile_map(
         &mut renderer,
         &game.map,

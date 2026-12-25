@@ -3,7 +3,7 @@
 use pal_assets::mkf::MkfArchive;
 use pal_assets::rle::RleBitmap;
 use pal_assets::sprite::Sprite;
-use pal_assets::yj1;
+use pal_assets::yj2;
 
 pub const MAP_ROWS: usize = 128;
 pub const MAP_COLUMNS: usize = 64;
@@ -72,7 +72,7 @@ impl Map {
             return None;
         }
 
-        let decompressed = yj1::decompress(map_archive.read_chunk(map_num)?)?;
+        let decompressed = yj2::decompress_chunk(map_archive.read_chunk(map_num)?)?;
         if decompressed.len() != MAP_DATA_LEN {
             return None;
         }

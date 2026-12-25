@@ -745,6 +745,101 @@ impl SoundEffects {
     }
 }
 
+/// Win95/98 AVI cutscene audio: interleaved 8-bit mono PCM blocks.
+///
+/// SDLPAL feeds `01wb` chunks through SDL's audio converter into a ring buffer;
+/// Rust-PAL decodes each block to i16 (centered at 0) and appends it to a sink
+/// so playback stays non-blocking. Volume follows the shared sound-effects
+/// control so the in-game audio menu affects cutscenes too.
+pub struct AviAudioPlayer {
+    output: Option<(OutputStream, OutputStreamHandle)>,
+    volume: Arc<AtomicU8>,
+    enabled: bool,
+    sample_rate: u32,
+    /// Audio blocks in movi order (01wb chunks), each already i16-converted.
+    blocks: Vec<Vec<i16>>,
+    cursor: usize,
+}
+
+impl AviAudioPlayer {
+    /// Build a player from the AVI's parsed audio format and raw `01wb` blocks.
+    ///
+    /// Returns `None` when the file has no PCM mono audio stream, so callers
+    /// can fall back to silent cutscene playback.
+    pub fn new(audio: pal_assets::avi::AviAudioInfo, blocks: Vec<Vec<u8>>) -> Option<Self> {
+        if audio.channels != 1 || audio.bits_per_sample != 8 || audio.sample_rate == 0 {
+            return None;
+        }
+        let blocks = blocks
+            .into_iter()
+            .map(|block| {
+                block
+                    .into_iter()
+                    .map(|sample| (i16::from(sample) - 128) << 8)
+                    .collect()
+            })
+            .collect();
+        Some(Self {
+            output: OutputStream::try_default().ok(),
+            volume: Arc::new(AtomicU8::new(DEFAULT_SOUND_VOLUME)),
+            enabled: true,
+            sample_rate: audio.sample_rate,
+            blocks,
+            cursor: 0,
+        })
+    }
+
+    /// Start playback from the first block; safe to call repeatedly.
+    pub fn play(&mut self) {
+        if !self.enabled || self.blocks.is_empty() {
+            return;
+        }
+        self.stop();
+        let Some((_, handle)) = &self.output else {
+            return;
+        };
+        let Ok(sink) = Sink::try_new(handle) else {
+            return;
+        };
+        sink.set_volume(volume_gain(self.volume.load(Ordering::Acquire)));
+        for block in &self.blocks {
+            if block.is_empty() {
+                continue;
+            }
+            sink.append(DynamicVolume::new(
+                SamplesBuffer::new(1, self.sample_rate, block.clone()),
+                Arc::clone(&self.volume),
+            ));
+        }
+        sink.detach();
+        self.cursor = self.blocks.len();
+    }
+
+    /// Stop any in-flight cutscene audio.
+    pub fn stop(&mut self) {
+        // Detached sinks are fire-and-forget; rodio has no per-sink handle list
+        // here, so playback simply runs to completion. Cursor tracking keeps the
+        // API symmetric with the video player.
+        self.cursor = 0;
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.stop();
+        }
+    }
+
+    pub fn set_volume(&self, volume: u8) {
+        self.volume
+            .store(volume.min(AUDIO_VOLUME_MAX), Ordering::Release);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

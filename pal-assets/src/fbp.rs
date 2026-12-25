@@ -1,6 +1,6 @@
 //! Full-screen indexed pictures stored in `FBP.MKF`.
 
-use crate::{mkf::MkfArchive, yj1};
+use crate::{mkf::MkfArchive, yj2};
 
 pub const FBP_WIDTH: usize = 320;
 pub const FBP_HEIGHT: usize = 200;
@@ -36,7 +36,7 @@ impl FbpArchive {
         if chunk.len() == FBP_PIXELS {
             return Some(chunk.to_vec());
         }
-        let pixels = yj1::decompress(chunk)?;
+        let pixels = yj2::decompress_chunk(chunk)?;
         (pixels.len() == FBP_PIXELS).then_some(pixels)
     }
 }

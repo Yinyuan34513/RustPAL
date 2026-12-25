@@ -62,7 +62,8 @@ pub(super) fn draw_dialog_text(
                         let Some(&trail) = text.get(index + 1) else {
                             break;
                         };
-                        if let Some(glyph) = font.glyph(u16::from_be_bytes([byte, trail])) {
+                        // 按字库代码页解码双字节：Big5 直接取码，GB2312 解码为 Unicode。
+                        if let Some(glyph) = font.glyph_for_bytes(byte, trail) {
                             draw_dialog_glyph(renderer, glyph, cursor_x, y, color, style.mode);
                         }
                         cursor_x += 16;

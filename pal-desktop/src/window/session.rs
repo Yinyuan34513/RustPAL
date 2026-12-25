@@ -174,6 +174,7 @@ fn battle_render_ticks(
 pub(super) struct AudioSession {
     pub(super) sound_effects: SoundEffects,
     pub(super) music: BackgroundMusic,
+    pub(super) avi_audio: Option<crate::audio::AviAudioPlayer>,
 }
 
 pub(super) struct MusicResources<'a> {
@@ -387,6 +388,7 @@ impl DesktopSession {
                 sound_effects: SoundEffects::new(voc_mkf)
                     .expect("failed to load VOC sound effects"),
                 music,
+                avi_audio: None,
             },
             visual: VisualState::new(),
             persistence: PersistenceState {

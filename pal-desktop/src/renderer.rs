@@ -5,7 +5,7 @@
 use pal_assets::bitmap::Bitmap;
 use pal_assets::palette::Palette;
 use pal_assets::rle::RleBitmap;
-use pal_assets::text::{BitmapFont, FontGlyph};
+use pal_assets::text::{gb2312_code, BitmapFont, CodePage, FontGlyph};
 
 // Cumulative offsets produced by Classic's PAL_ApplyWave loop before scaling
 // by the active wave level. Phases 16..31 mirror these in the other direction.
@@ -396,8 +396,19 @@ impl Renderer {
         }
     }
 
-    /// Draw Big5-encoded text using the original 16x15 PAL bitmap font.
-    pub fn draw_big5_text(
+    /// Draw PAL text using the code-page-aware bitmap font.
+    ///
+    /// Big5 fonts key glyphs by the raw Big5 code; GB2312 fonts key glyphs by
+    /// the Unicode code point decoded from the raw bytes. ASCII bytes always
+    /// advance 8 pixels; each multi-byte glyph advances 16 pixels.
+    pub fn draw_text(&mut self, font: &BitmapFont, text: &[u8], x: i32, y: i32, palette_index: u8) {
+        match font.code_page() {
+            CodePage::Big5 => self.draw_big5_codepoints(font, text, x, y, palette_index),
+            CodePage::Gb2312 => self.draw_gb2312_codepoints(font, text, x, y, palette_index),
+        }
+    }
+
+    fn draw_big5_codepoints(
         &mut self,
         font: &BitmapFont,
         text: &[u8],
@@ -425,7 +436,66 @@ impl Renderer {
         }
     }
 
+    fn draw_gb2312_codepoints(
+        &mut self,
+        font: &BitmapFont,
+        text: &[u8],
+        x: i32,
+        y: i32,
+        palette_index: u8,
+    ) {
+        let mut cursor_x = x;
+        let mut index = 0;
+        while index < text.len() {
+            if text[index] < 0x80 {
+                cursor_x += 8;
+                index += 1;
+                continue;
+            }
+            // GB2312 lead bytes are 0xA1..=0xF7; decode the two-byte sequence
+            // to its Unicode code point and look up the built-in font.
+            let Some(trail) = text.get(index + 1) else {
+                break;
+            };
+            if let Some(code) = gb2312_code(text[index], *trail) {
+                if let Some(glyph) = font.glyph(code) {
+                    self.draw_font_glyph(glyph, cursor_x, y, palette_index);
+                }
+            }
+            cursor_x += 16;
+            index += 2;
+        }
+    }
+
     /// Draw PAL text with the three one-pixel shadow layers used by the DOS UI.
+    pub fn draw_text_shadowed(
+        &mut self,
+        font: &BitmapFont,
+        text: &[u8],
+        x: i32,
+        y: i32,
+        palette_index: u8,
+    ) {
+        self.draw_text(font, text, x + 1, y, 0);
+        self.draw_text(font, text, x, y + 1, 0);
+        self.draw_text(font, text, x + 1, y + 1, 0);
+        self.draw_text(font, text, x, y, palette_index);
+    }
+
+    /// Deprecated aliases kept for existing call sites; prefer `draw_text`.
+    #[doc(hidden)]
+    pub fn draw_big5_text(
+        &mut self,
+        font: &BitmapFont,
+        text: &[u8],
+        x: i32,
+        y: i32,
+        palette_index: u8,
+    ) {
+        self.draw_text(font, text, x, y, palette_index);
+    }
+
+    #[doc(hidden)]
     pub fn draw_big5_text_shadowed(
         &mut self,
         font: &BitmapFont,
@@ -434,10 +504,7 @@ impl Renderer {
         y: i32,
         palette_index: u8,
     ) {
-        self.draw_big5_text(font, text, x + 1, y, 0);
-        self.draw_big5_text(font, text, x, y + 1, 0);
-        self.draw_big5_text(font, text, x + 1, y + 1, 0);
-        self.draw_big5_text(font, text, x, y, palette_index);
+        self.draw_text_shadowed(font, text, x, y, palette_index);
     }
 
     /// 清屏为黑色

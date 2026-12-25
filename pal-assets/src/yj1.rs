@@ -2,7 +2,7 @@
 
 const FILE_HEADER_SIZE: usize = 16;
 const BLOCK_HEADER_SIZE: usize = 24;
-const SIGNATURE: &[u8; 4] = b"YJ_1";
+pub(crate) const SIGNATURE: &[u8; 4] = b"YJ_1";
 
 #[derive(Clone, Copy, Debug, Default)]
 struct TreeNode {

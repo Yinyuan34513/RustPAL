@@ -4,7 +4,7 @@
 //! compressed command streams. A command stream updates a persistent 320x200
 //! indexed-color canvas two pixels at a time.
 
-use crate::{mkf::MkfArchive, yj1};
+use crate::{mkf::MkfArchive, yj2};
 
 pub const RNG_WIDTH: usize = 320;
 pub const RNG_HEIGHT: usize = 200;
@@ -90,7 +90,7 @@ impl<'a> RngAnimation<'a> {
 
     /// Decompress one frame without applying its incremental commands.
     pub fn decompress_frame(&self, index: usize) -> Option<Vec<u8>> {
-        yj1::decompress(self.compressed_frame(index)?)
+        yj2::decompress_chunk(self.compressed_frame(index)?)
     }
 
     /// Decompress and apply one frame to the previous indexed-color canvas.
