@@ -134,6 +134,11 @@ pub struct GameState<M = Map> {
     pending_auto_script_failure: bool,
     auto_instruction_runtime: Option<ScriptRuntime>,
     script_frame: u32,
+    /// Global frame counter, matching SDL PAL's `gpGlobals->dwFrameNum` (it
+    /// increments once per fixed game update). Used by the frame-parity gate
+    /// on slow walk opcodes (`0x0011`/`0x007C`), which move an NPC every other
+    /// frame based on `(object_id & 1) ^ (frame & 1)`.
+    game_frame: u32,
     chase_range: u16,
     chase_speed_change_cycles: u16,
     viewport_locked: bool,
@@ -245,6 +250,7 @@ impl<M: CollisionMap> GameState<M> {
             pending_auto_script_failure: false,
             auto_instruction_runtime: None,
             script_frame: 0,
+            game_frame: 0,
             chase_range: 1,
             chase_speed_change_cycles: 0,
             viewport_locked: false,
@@ -1499,6 +1505,7 @@ impl<M: CollisionMap> GameState<M> {
             scene_teleport_scripts: self.scene_teleport_scripts.clone(),
             scene_maps: self.scene_maps.clone(),
             script_frame: self.script_frame,
+            game_frame: self.game_frame,
             chase_range: self.chase_range,
             chase_speed_change_cycles: self.chase_speed_change_cycles,
             viewport_locked: self.viewport_locked,
@@ -1566,6 +1573,7 @@ impl<M: CollisionMap> GameState<M> {
             scene_teleport_scripts: snapshot.scene_teleport_scripts.into_iter().collect(),
             scene_maps: snapshot.scene_maps.into_iter().collect(),
             script_frame: snapshot.script_frame,
+            game_frame: snapshot.game_frame,
             chase_range: snapshot.chase_range,
             chase_speed_change_cycles: snapshot.chase_speed_change_cycles,
             viewport_locked: snapshot.viewport_locked,
@@ -1818,6 +1826,7 @@ impl<M: CollisionMap> GameState<M> {
             scene_teleport_scripts,
             scene_maps,
             script_frame: data.script_frame,
+            game_frame: data.game_frame,
             chase_range: data.chase_range,
             chase_speed_change_cycles: data.chase_speed_change_cycles,
             viewport_locked: data.viewport_locked,
@@ -1865,6 +1874,7 @@ impl<M: CollisionMap> GameState<M> {
         self.scene_teleport_scripts = snapshot.scene_teleport_scripts;
         self.scene_maps = snapshot.scene_maps;
         self.script_frame = snapshot.script_frame;
+        self.game_frame = snapshot.game_frame;
         self.chase_range = snapshot.chase_range;
         self.chase_speed_change_cycles = snapshot.chase_speed_change_cycles;
         self.viewport_locked = snapshot.viewport_locked;
@@ -2106,6 +2116,7 @@ impl<M: CollisionMap> GameState<M> {
         self.pending_auto_script_failure = false;
         self.auto_instruction_runtime = None;
         self.script_frame = 0;
+        self.game_frame = 0;
         self.chase_range = save.chase_range;
         self.chase_speed_change_cycles = save.chase_speed_change_cycles;
         self.viewport_locked = false;

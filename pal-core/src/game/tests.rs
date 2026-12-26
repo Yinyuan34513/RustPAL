@@ -2362,7 +2362,7 @@ fn trigger_walk_moves_one_step_until_reaching_the_target() {
     object.id = 7;
     let mut state = state(&[]).with_scene_objects(vec![object]);
 
-    assert_eq!(state.walk_object_to(7, 4, 6, 0, 3), Some(false));
+    assert_eq!(state.walk_object_to(7, 4, 6, 0, 3, false), Some(false));
     assert_eq!(
         (
             state.scene_objects[0].world_x,
@@ -2370,7 +2370,7 @@ fn trigger_walk_moves_one_step_until_reaching_the_target() {
         ),
         (86, 83)
     );
-    while state.walk_object_to(7, 4, 6, 0, 3) == Some(false) {}
+    while state.walk_object_to(7, 4, 6, 0, 3, false) == Some(false) {}
     assert_eq!(
         (
             state.scene_objects[0].world_x,
@@ -2379,6 +2379,58 @@ fn trigger_walk_moves_one_step_until_reaching_the_target() {
         (128, 96)
     );
     assert_eq!(state.scene_objects[0].current_frame, 0);
+}
+
+/// Regression: the slow-walk parity gate (SDL PAL `0x0011`/`0x007C`) only moves
+/// an NPC on frames where `(object_id & 1) ^ (game_frame & 1)` is set. With
+/// `parity_gate` unset the NPC moves on every call regardless of frame parity.
+#[test]
+fn walk_object_parity_gate_blocks_every_other_frame() {
+    let mut object = blocking_object(80, 80);
+    object.id = 7; // odd id
+    let mut state = state(&[]);
+    state.scene_objects.push(object);
+
+    // game_frame starts at 0. parity_gate set + object_id odd (7 & 1 = 1):
+    // (1 ^ 0) = 1, not a multiple of 2 -> allowed, moves one step (speed 2).
+    assert_eq!(state.walk_object_to(7, 4, 6, 0, 2, true), Some(false));
+    assert_eq!(
+        (
+            state.scene_objects[0].world_x,
+            state.scene_objects[0].world_y
+        ),
+        (84, 82)
+    );
+
+    // Advance the frame counter by one update tick (game_frame 0 -> 1).
+    // parity_gate set + object_id odd (7 & 1 = 1): (1 ^ 1) = 0, multiple of 2
+    // -> blocked, returns Some(false) without moving.
+    state.update(GameInput::default());
+    let before = (
+        state.scene_objects[0].world_x,
+        state.scene_objects[0].world_y,
+    );
+    assert_eq!(state.walk_object_to(7, 4, 6, 0, 2, true), Some(false));
+    assert_eq!(
+        (
+            state.scene_objects[0].world_x,
+            state.scene_objects[0].world_y
+        ),
+        before
+    );
+
+    // Without the parity gate, the NPC moves on every call regardless of frame.
+    let before2 = (
+        state.scene_objects[0].world_x,
+        state.scene_objects[0].world_y,
+    );
+    assert_eq!(state.walk_object_to(7, 4, 6, 0, 2, false), Some(false));
+    assert!(
+        (
+            state.scene_objects[0].world_x,
+            state.scene_objects[0].world_y
+        ) != before2
+    );
 }
 
 #[test]

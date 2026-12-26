@@ -48,6 +48,10 @@ pub enum ScriptAction {
         half: u16,
         speed: u8,
         repeat_entry: u16,
+        /// Slow-walk opcodes (`0x0011`/`0x007C`) move the NPC only on frames
+        /// where `(object_id & 1) ^ (game_frame & 1)` is set, matching SDL PAL's
+        /// `PAL_InterpretInstruction` parity gate. Unset for the fast opcodes.
+        parity_gate: bool,
     },
     SetObjectPose {
         object_id: u16,

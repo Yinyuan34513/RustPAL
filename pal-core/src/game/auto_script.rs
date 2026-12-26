@@ -368,9 +368,10 @@ impl<M: CollisionMap> GameState<M> {
                 half,
                 speed,
                 repeat_entry,
+                parity_gate,
             } => {
                 if self
-                    .walk_object_to(object_id, tile_x, tile_y, half, speed)
+                    .walk_object_to(object_id, tile_x, tile_y, half, speed, parity_gate)
                     .is_some_and(|completed| !completed)
                 {
                     return Some(repeat_entry);

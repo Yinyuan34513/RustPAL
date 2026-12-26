@@ -448,7 +448,8 @@ where
             half,
             speed,
             repeat_entry,
-        })) => match game.walk_object_to(object_id, tile_x, tile_y, half, speed) {
+            parity_gate,
+        })) => match game.walk_object_to(object_id, tile_x, tile_y, half, speed, parity_gate) {
             Some(true) => {}
             Some(false) => {
                 scripts.branch_to(repeat_entry);

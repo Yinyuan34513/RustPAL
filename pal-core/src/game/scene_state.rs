@@ -4,6 +4,11 @@ use super::*;
 
 impl<M: CollisionMap> GameState<M> {
     /// Move an event object one script tick toward a PAL tile position.
+    ///
+    /// When `parity_gate` is set (slow-walk opcodes `0x0011`/`0x007C`), the move
+    /// only happens on frames where `(object_id & 1) ^ (game_frame & 1)` is set,
+    /// matching SDL PAL's `PAL_InterpretInstruction` parity gate; otherwise it
+    /// returns `Some(false)` so the caller retries the same instruction.
     pub fn walk_object_to(
         &mut self,
         object_id: u16,
@@ -11,7 +16,11 @@ impl<M: CollisionMap> GameState<M> {
         tile_y: u16,
         half: u16,
         speed: u8,
+        parity_gate: bool,
     ) -> Option<bool> {
+        if parity_gate && (u32::from(object_id) ^ self.game_frame).is_multiple_of(2) {
+            return Some(false);
+        }
         let target = tile_to_world(usize::from(tile_x), usize::from(tile_y), usize::from(half))?;
         let object = self.object_mut(object_id)?;
         Some(walk_scene_object_to(object, target, i32::from(speed)))
@@ -120,6 +129,9 @@ impl<M: CollisionMap> GameState<M> {
         if self.pending_trigger.is_some() {
             return false;
         }
+        // Global frame counter, matching SDL PAL's gpGlobals->dwFrameNum
+        // (incremented once per fixed update). Drives the slow-walk parity gate.
+        self.game_frame = self.game_frame.wrapping_add(1);
         let mut changed = false;
         for object in &mut self.scene_objects {
             if object.update_vanish_time() {

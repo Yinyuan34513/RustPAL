@@ -240,6 +240,7 @@ fn yields_repeating_walk_and_relative_position_actions() {
             half: 1,
             speed: 3,
             repeat_entry: 1,
+            parity_gate: false,
         }))
     );
     assert_eq!(

@@ -83,6 +83,9 @@ impl ScriptRuntime {
                         half: entry.operands[2],
                         speed: if opcode == WalkObjectTo { 3 } else { 2 },
                         repeat_entry,
+                        // 0x0011 (WalkObjectToSlow) moves every other frame,
+                        // matching SDL PAL's parity gate; 0x0010 moves freely.
+                        parity_gate: opcode == WalkObjectToSlow,
                     }),
                 );
             }
@@ -336,6 +339,9 @@ impl ScriptRuntime {
                         // 0x007c moves four pixels every other original frame.
                         speed: if opcode == WalkObjectHalfSpeed { 2 } else { 8 },
                         repeat_entry,
+                        // 0x007c (WalkObjectHalfSpeed) moves every other frame,
+                        // matching SDL PAL's parity gate; 0x007D (Fast) moves freely.
+                        parity_gate: opcode == WalkObjectHalfSpeed,
                     }),
                 );
             }
