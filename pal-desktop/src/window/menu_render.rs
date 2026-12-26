@@ -348,16 +348,21 @@ pub(super) fn render_opening_menu(
     renderer.replace_screen(&background.rgba);
     match menu.page {
         OpeningMenuPage::Main => {
-            for (index, word_id) in [7usize, 8].into_iter().enumerate() {
-                let Some(label) = text.word(word_id) else {
-                    continue;
-                };
+            // SDL PAL's main menu has only newgame/loadgame (words 7/8); the
+            // Win95/98 online-play entry is a Rust-PAL addition. Word 9 is
+            // unused in the original text, so fall back to a literal label when
+            // the word library does not provide one.
+            for (index, word_id) in [7usize, 8, 9].into_iter().enumerate() {
+                let label = text
+                    .word(word_id)
+                    .map(|w| w.to_vec())
+                    .unwrap_or_else(|| b" multiplayer".to_vec());
                 let color = if index == menu.main_selected {
                     selected_color(ui_ticks)
                 } else {
                     0x4f
                 };
-                renderer.draw_big5_text_shadowed(font, label, 125, 95 + index as i32 * 17, color);
+                renderer.draw_big5_text_shadowed(font, &label, 125, 95 + index as i32 * 17, color);
             }
         }
         OpeningMenuPage::SaveSlots => {

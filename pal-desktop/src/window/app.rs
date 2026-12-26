@@ -807,6 +807,20 @@ where
                         }
                     }
                 }
+                OpeningMenuAction::Multiplayer => {
+                    // Win95/98 online play: the `playserver` CLI handles the
+                    // actual connection and TUI dashboard. Here we just note the
+                    // intent and return to the menu; launching the server/client
+                    // is a separate process concern.
+                    set_title("Rust-PAL [multiplayer: run `playserver tui` to join]");
+                    self.app_mode = AppMode::OpeningMenu(OpeningMenuState::new(OpeningMenu::new(
+                        original_save_slots(&self.resources.original_save_dir),
+                    )));
+                    self.session.visual.restore_original_environment(false, 0);
+                    if !self.session.audio.music.play(OPENING_MENU_MUSIC, true, 1) {
+                        set_title("Rust-PAL [opening music unavailable]");
+                    }
+                }
                 OpeningMenuAction::None => {}
             }
             return true;

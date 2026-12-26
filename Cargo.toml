@@ -6,4 +6,5 @@ members = [
     "pal-desktop",
     "pal-launcher",
     "pal-godot-exporter",
+    "pal-server",
 ]

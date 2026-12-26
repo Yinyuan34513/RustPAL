@@ -27,6 +27,8 @@ pub(super) enum OpeningMenuAction {
     None,
     StartNewGame,
     LoadSlot(u8),
+    /// Win95/98 online play: connect to a `pal-server` session.
+    Multiplayer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,12 +58,14 @@ impl OpeningMenu {
     pub(super) fn update(&mut self, input: GameInput) -> OpeningMenuAction {
         match self.page {
             OpeningMenuPage::Main => {
-                update_wrapping_selection(&mut self.main_selected, input.direction_pressed, 2);
-                if input.cancel || (input.confirm && self.main_selected == 0) {
+                update_wrapping_selection(&mut self.main_selected, input.direction_pressed, 3);
+                if input.confirm && self.main_selected == 0 {
                     OpeningMenuAction::StartNewGame
-                } else if input.confirm {
+                } else if input.confirm && self.main_selected == 1 {
                     self.page = OpeningMenuPage::SaveSlots;
                     OpeningMenuAction::None
+                } else if input.confirm && self.main_selected == 2 {
+                    OpeningMenuAction::Multiplayer
                 } else {
                     OpeningMenuAction::None
                 }
@@ -324,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_menu_selects_new_game_and_save_slots_with_original_cancel_behavior() {
+    fn opening_menu_selects_new_game_save_slots_and_multiplayer() {
         let slots = std::array::from_fn(|index| OriginalSaveSlot {
             slot: index as u8 + 1,
             saved_times: index as u16,
@@ -332,10 +336,15 @@ mod tests {
         });
         let mut menu = OpeningMenu::new(slots);
 
+        // Start on New Game (index 0); confirm starts the game.
+        assert_eq!(menu.main_selected, 0);
         assert_eq!(
-            menu.update(input(Some(Direction::South), false, false)),
-            OpeningMenuAction::None
+            menu.update(input(None, true, false)),
+            OpeningMenuAction::StartNewGame
         );
+
+        // Move down to Load Game (index 1); confirm enters the save-slot page.
+        menu.update(input(Some(Direction::South), false, false));
         assert_eq!(menu.main_selected, 1);
         assert_eq!(
             menu.update(input(None, true, false)),
@@ -343,20 +352,28 @@ mod tests {
         );
         assert_eq!(menu.page, OpeningMenuPage::SaveSlots);
 
+        // Select slot 2 and confirm.
         menu.update(input(Some(Direction::South), false, false));
         assert_eq!(
             menu.update(input(None, true, false)),
             OpeningMenuAction::LoadSlot(2)
         );
+
+        // Cancel returns to the main page with the selection reset.
         assert_eq!(
             menu.update(input(None, false, true)),
             OpeningMenuAction::None
         );
         assert_eq!(menu.page, OpeningMenuPage::Main);
         assert_eq!(menu.main_selected, 0);
+
+        // The third option is Multiplayer: move down twice and confirm.
+        menu.update(input(Some(Direction::South), false, false));
+        menu.update(input(Some(Direction::South), false, false));
+        assert_eq!(menu.main_selected, 2);
         assert_eq!(
-            menu.update(input(None, false, true)),
-            OpeningMenuAction::StartNewGame
+            menu.update(input(None, true, false)),
+            OpeningMenuAction::Multiplayer
         );
     }
 
