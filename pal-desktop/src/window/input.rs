@@ -31,11 +31,13 @@ impl HeldInput {
         if pressed && !repeat {
             self.any_pressed = true;
         }
+        // SDL PAL maps both the arrow keys and the numpad (Kp8/2/4/6) to the
+        // four directions; WASD is a Rust-PAL convenience alias.
         let direction = match key {
-            KeyCode::ArrowDown | KeyCode::KeyS => Some(Direction::South),
-            KeyCode::ArrowLeft | KeyCode::KeyA => Some(Direction::West),
-            KeyCode::ArrowUp | KeyCode::KeyW => Some(Direction::North),
-            KeyCode::ArrowRight | KeyCode::KeyD => Some(Direction::East),
+            KeyCode::ArrowDown | KeyCode::Numpad2 | KeyCode::KeyS => Some(Direction::South),
+            KeyCode::ArrowLeft | KeyCode::Numpad4 | KeyCode::KeyA => Some(Direction::West),
+            KeyCode::ArrowUp | KeyCode::Numpad8 | KeyCode::KeyW => Some(Direction::North),
+            KeyCode::ArrowRight | KeyCode::Numpad6 | KeyCode::KeyD => Some(Direction::East),
             _ => None,
         };
         if let Some(direction) = direction {
@@ -51,7 +53,17 @@ impl HeldInput {
         }
 
         match key {
-            KeyCode::Enter | KeyCode::Space if pressed && !repeat => self.confirm = true,
+            // SDL PAL maps Return/Space/KpEnter/LCtrl to kKeySearch; Rust-PAL
+            // uses confirm for both search and menu-confirm, so all four set it.
+            KeyCode::Enter
+            | KeyCode::NumpadEnter
+            | KeyCode::Space
+            | KeyCode::ControlLeft
+            | KeyCode::ControlRight
+                if pressed && !repeat =>
+            {
+                self.confirm = true
+            }
             KeyCode::Escape | KeyCode::Backspace if pressed && !repeat => self.cancel = true,
             // SDL PAL's kKeyMenu: Escape/Insert/LAlt/RAlt/Kp0 open the menu.
             // Escape already sets cancel; Insert/Alt/Kp0 set the dedicated menu
