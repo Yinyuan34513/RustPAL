@@ -110,7 +110,16 @@ impl Session {
 /// Run the session server, binding `addr` and accepting connections until the
 /// process exits.
 pub async fn run(addr: &str) -> Result<(), String> {
-    let listener = TcpListener::bind(addr).await.map_err(|e| e.to_string())?;
+    let listener = TcpListener::bind(addr).await.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AddrInUse {
+            format!(
+                "address {addr} already in use; another pal-server is running. \
+                 Stop it first (or pass a different port, e.g. `pal-server serve 0.0.0.0:7801`)"
+            )
+        } else {
+            e.to_string()
+        }
+    })?;
     let actual = listener.local_addr().map_err(|e| e.to_string())?;
     eprintln!("pal-server listening on {actual}");
     let session = Arc::new(Mutex::new(Session::default()));

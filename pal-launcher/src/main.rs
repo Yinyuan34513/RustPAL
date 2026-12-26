@@ -6,6 +6,7 @@ mod bootstrap;
 mod command;
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use pal_desktop::window::{
     run_game_window, run_scene_editor_window, GameResources, SceneEditorResources, Viewport,
@@ -186,10 +187,12 @@ fn run_desktop(boot: BootstrappedGame, music_backend: pal_desktop::audio::MusicB
 
 /// Connect to a pal-server session and report the confirmed role.
 ///
-/// Runs a one-shot tokio runtime because the main-menu handler is synchronous;
-/// the join is short (connect + role confirmation), so a brief blocking wait is
-/// acceptable. Returns `Err(reason)` when the server is unreachable or the
-/// session role cannot be confirmed.
+/// The main-menu handler is synchronous, so this builds a dedicated tokio
+/// runtime, joins the session, and then **stores** the runtime and client in a
+/// process-global slot so the connection stays alive for the rest of the game
+/// session (a full game-state sync loop is a future extension). Returns
+/// `Err(reason)` when the server is unreachable or the session role cannot be
+/// confirmed.
 fn multiplayer_join(addr: &str, host: bool) -> Result<(), String> {
     let config =
         pal_server::config::PalConfig::load(&pal_server::config::PalConfig::default_path());
@@ -208,11 +211,39 @@ fn multiplayer_join(addr: &str, host: bool) -> Result<(), String> {
         "multiplayer: joined {addr} as {} (host={})",
         client.username, info.is_host
     );
-    // The client connection is kept alive by the runtime for the process
-    // lifetime; a full game-state sync loop is a future extension.
-    std::mem::forget(runtime);
+    // Keep the runtime and client alive for the process lifetime by moving them
+    // into a leaked box; the runtime's worker threads pump the connection in the
+    // background. (A proper long-lived session manager is a future extension.)
+    let session = MultiplayerSession {
+        _runtime: runtime,
+        client,
+        is_host: info.is_host,
+        host: info.host,
+    };
+    if STORED_SESSION.set(session).is_err() {
+        // A session is already stored; this should not happen in normal use.
+        return Err("a multiplayer session is already active".into());
+    }
     Ok(())
 }
+
+/// A live multiplayer session kept alive for the game's duration.
+struct MultiplayerSession {
+    /// Runtime whose worker threads pump the client connection.
+    _runtime: tokio::runtime::Runtime,
+    /// The connected client (kept alive; not currently driven).
+    #[allow(dead_code)]
+    client: pal_server::client::Client,
+    /// Whether this client is the session host.
+    #[allow(dead_code)]
+    is_host: bool,
+    /// Username of the current host.
+    #[allow(dead_code)]
+    host: Option<String>,
+}
+
+/// Process-global storage for the active multiplayer session.
+static STORED_SESSION: OnceLock<MultiplayerSession> = OnceLock::new();
 
 fn run_scene_editor(
     boot: BootstrappedSceneEditor,
