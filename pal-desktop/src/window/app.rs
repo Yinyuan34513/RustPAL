@@ -717,7 +717,9 @@ where
         let Some(player) = self.avi_queue.first_mut() else {
             return false;
         };
-        if input.confirm || input.cancel {
+        // Ignore skip input during the startup grace period so the menu
+        // confirm key that started this cutscene cannot skip it instantly.
+        if (input.confirm || input.cancel) && OpeningAnimation::avi_player_skip_allowed(player) {
             player.set_skipped(true);
             self.avi_queue.pop();
             // Stopping the cutscene must also stop its audio immediately.

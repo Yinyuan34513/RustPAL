@@ -22,6 +22,11 @@ const SPLASH_PALETTE: usize = 1;
 const SPLASH_FRAME_MS: u32 = 85;
 const SPLASH_PALETTE_FADE_MS: u32 = 15_000;
 const SCREEN_FADE_MS: u32 = 600;
+/// Frames a cutscene ignores skip input after starting. The menu confirm key
+/// that starts a new game is still held when the cutscene queues, so without
+/// this the first tick would skip the whole cutscene (SDL PAL runs its AVI
+/// loop in a fresh input context after the menu exits). ~0.5s at 15 fps.
+const SKIP_LOCK_FRAMES: usize = 8;
 const SPLASH_SKIP_STEP_MS: u32 = 8;
 const SPLASH_SKIP_VIRTUAL_MS: u32 = 250;
 const SPLASH_SKIP_HOLD_MS: u32 = 500;
@@ -74,6 +79,15 @@ pub(crate) struct AviPlayer {
     current_rgba: Vec<u8>,
     /// Set when the player skips to the end (menu/search key or queue drain).
     skipped: bool,
+    /// Frames remaining during which skip input is ignored.
+    ///
+    /// The menu's confirm key that starts a new game is still held when the
+    /// cutscene queues; without this lock the first `advance_avi_queue` tick
+    /// would see `confirm` and skip the whole cutscene instantly (SDL PAL runs
+    /// its AVI loop in a fresh input context after the menu exits, so it never
+    /// sees the triggering keypress). A short grace period lets the cutscene
+    /// begin before skip is honored.
+    skip_lock_frames: usize,
 }
 
 impl AviPlayer {
@@ -90,6 +104,7 @@ impl AviPlayer {
             surface: Vec::new(),
             current_rgba: Vec::new(),
             skipped: false,
+            skip_lock_frames: SKIP_LOCK_FRAMES,
         };
         while let Some((tag, chunk)) = player.avi.next_chunk() {
             if tag == *b"00dc" && !chunk.is_empty() {
@@ -124,6 +139,9 @@ impl AviPlayer {
 
     /// Advance playback by `elapsed_ms`; returns true when the frame changed.
     fn update(&mut self, elapsed_ms: u32) -> bool {
+        if self.skip_lock_frames > 0 {
+            self.skip_lock_frames -= 1;
+        }
         if self.frame_index + 1 >= self.video_chunks.len() {
             return false;
         }
@@ -139,6 +157,12 @@ impl AviPlayer {
             let _ = self.decode_frame(self.frame_index);
         }
         changed
+    }
+
+    /// Whether skip input is currently honored (not in the startup grace
+    /// period). The caller must not skip the cutscene while this is false.
+    pub(crate) fn skip_allowed(&self) -> bool {
+        self.skip_lock_frames == 0
     }
 
     fn is_finished(&self) -> bool {
@@ -202,6 +226,11 @@ impl OpeningAnimation {
     /// Whether one cutscene player has finished.
     pub(super) fn avi_player_finished(player: &AviPlayer) -> bool {
         player.is_finished()
+    }
+
+    /// Whether one cutscene player honors skip input (startup grace expired).
+    pub(super) fn avi_player_skip_allowed(player: &AviPlayer) -> bool {
+        player.skip_allowed()
     }
 
     /// Current RGBA frame of one cutscene player for truecolor presentation.
@@ -897,6 +926,27 @@ mod tests {
         let avi_bytes = test_avi_bytes(2);
         let avi = pal_assets::avi::parse(&avi_bytes).expect("test avi parses");
         AviPlayer::new(avi).expect("test avi player builds")
+    }
+
+    /// Regression: a freshly queued cutscene ignores skip input during its
+    /// startup grace period, so the menu confirm key that started it cannot
+    /// skip the whole cutscene on the first tick (SDL PAL runs its AVI loop in
+    /// a fresh input context after the menu exits). After the grace period
+    /// expires, skip is honored again.
+    #[test]
+    fn cutscene_skip_lock_blocks_instant_skip_then_releases() {
+        let avi_bytes = test_avi_bytes(SKIP_LOCK_FRAMES + 4);
+        let avi = pal_assets::avi::parse(&avi_bytes).expect("test avi parses");
+        let mut player = AviPlayer::new(avi).expect("test avi player builds");
+
+        // During the grace period, skip is not allowed.
+        assert!(!player.skip_allowed());
+        // Advance past the grace period.
+        for _ in 0..SKIP_LOCK_FRAMES {
+            player.update(1);
+        }
+        // After the grace period, skip is allowed again.
+        assert!(player.skip_allowed());
     }
 
     fn test_rng() -> RngArchive {
