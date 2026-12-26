@@ -1506,14 +1506,19 @@ fn play_battle_event_sounds(game: &GameState, services: &mut DesktopSession, eve
         } => game.battle().and_then(|battle| {
             let enemy = battle.enemies.get(enemy)?;
             let player = battle.players.get(player)?;
+            // SDL PAL's enemy-attack sequence plays the enemy's call sound as the
+            // "iSound" default, overridden by the cover sound when a party member
+            // covers or auto-defends (fight.c:5014/5026). The death sound plays
+            // separately only when the target's HP reaches zero (fight.c:5110).
             let defense_sound = protected_by
                 .and_then(|cover| battle.players.get(cover))
                 .map(|cover| cover.cover_sound)
                 .or_else(|| auto_defended.then_some(player.cover_sound));
+            let call_sound = u16::try_from(enemy.call_sound).ok();
             Some(vec![
                 u16::try_from(enemy.attack_sound).ok(),
-                defense_sound.or_else(|| defeated.then_some(player.death_sound)),
-                None,
+                defense_sound.or(call_sound),
+                defeated.then_some(player.death_sound),
             ])
         }),
         BattleEvent::EnemyMagic {
