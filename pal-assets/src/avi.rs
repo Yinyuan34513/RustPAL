@@ -376,11 +376,14 @@ pub fn decode_cram_frame_rgb565(chunk: &[u8], width: u32, height: u32) -> Option
     Some(source)
 }
 
-/// Convert one RGB565 framebuffer (source geometry) to 32-bit RGBA, nearest-
+/// Convert one RGB555 framebuffer (source geometry) to 32-bit RGBA, nearest-
 /// scaling to the 320x200 display framebuffer.
 ///
-/// SDL PAL presents AVI frames as a 16-bit surface; Rust-PAL's framebuffer is
-/// RGBA, so each 5/6/5 channel is expanded to 8 bits (high bits replicated).
+/// SDL PAL creates its AVI surface as a 15-bit RGB555 surface (masks
+/// `R=0x7C00 G=0x3E0 B=0x1F`, `Rloss=Gloss=Bloss=3`), not RGB565. Rust-PAL's
+/// framebuffer is RGBA, so each 5-bit channel is expanded to 8 bits (high bits
+/// replicated). Using the wrong 5/6/5 split garbles the green channel and
+/// produces the red/green speckle seen during cutscene playback.
 pub fn rgb565_to_rgba(frame: &[u16], width: u32, height: u32) -> Option<Vec<u8>> {
     if width == 0 || height == 0 || frame.len() != (width as usize) * (height as usize) {
         return None;
@@ -391,12 +394,13 @@ pub fn rgb565_to_rgba(frame: &[u16], width: u32, height: u32) -> Option<Vec<u8>>
         for x in 0..AVI_OUT_WIDTH {
             let sx = (x * width as usize) / AVI_OUT_WIDTH;
             let pixel = frame[sy * width as usize + sx];
-            let r5 = (pixel >> 11) & 0x1f;
-            let g6 = (pixel >> 5) & 0x3f;
+            // RGB555: R=bits 10..14, G=bits 5..9, B=bits 0..4 (5 bits each).
+            let r5 = (pixel >> 10) & 0x1f;
+            let g5 = (pixel >> 5) & 0x1f;
             let b5 = pixel & 0x1f;
             let offset = (y * AVI_OUT_WIDTH + x) * 4;
             out[offset] = expand5(r5);
-            out[offset + 1] = expand6(g6);
+            out[offset + 1] = expand5(g5);
             out[offset + 2] = expand5(b5);
             out[offset + 3] = 255;
         }
@@ -407,11 +411,6 @@ pub fn rgb565_to_rgba(frame: &[u16], width: u32, height: u32) -> Option<Vec<u8>>
 /// 5-bit channel to 8-bit by replicating the high bits (31 -> 255).
 fn expand5(value: u16) -> u8 {
     ((value << 3) | (value >> 2)) as u8
-}
-
-/// 6-bit channel to 8-bit by replicating the high bits (63 -> 255).
-fn expand6(value: u16) -> u8 {
-    ((value << 2) | (value >> 4)) as u8
 }
 
 /// Decode one 8-bit mono PCM audio chunk into signed samples centered at 0.
@@ -649,16 +648,21 @@ mod tests {
 
     #[test]
     fn rgb565_to_rgba_expands_channels() {
-        // Pure red (r5=31) expands to 255 (high bits replicated).
-        let frame = vec![0xF800u16; 4];
+        // SDL PAL's AVI surface is RGB555 (R=0x7C00 G=0x3E0 B=0x1F), so pure
+        // red is r5=31 (0x7C00), not RGB565's 0xF800. Each 5-bit channel
+        // expands to 255 by high-bit replication.
+        let frame = vec![0x7C00u16; 4];
         let rgba = rgb565_to_rgba(&frame, 2, 2).expect("converts");
         assert_eq!(rgba.len(), AVI_OUT_WIDTH * AVI_OUT_HEIGHT * 4);
-        // Every output pixel samples the single red source pixel.
         assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
-        // Pure green (g6=63) expands to 255.
-        let frame = vec![0x07E0u16; 4];
+        // Pure green: g5=31 (0x03E0).
+        let frame = vec![0x03E0u16; 4];
         let rgba = rgb565_to_rgba(&frame, 2, 2).expect("converts");
         assert_eq!(&rgba[0..4], &[0, 255, 0, 255]);
+        // Pure blue: b5=31 (0x001F).
+        let frame = vec![0x001Fu16; 4];
+        let rgba = rgb565_to_rgba(&frame, 2, 2).expect("converts");
+        assert_eq!(&rgba[0..4], &[0, 0, 255, 255]);
     }
 
     #[test]

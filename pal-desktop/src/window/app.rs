@@ -622,6 +622,12 @@ where
                 self.start_avi_audio(false, set_title);
             }
             OpeningAnimationAction::Finished => {
+                // Stop any in-flight cutscene audio (1.avi/2.avi) before the
+                // opening menu takes over; a skipped or finished cutscene must
+                // not leave its PCM audio running.
+                if let Some(mut player) = self.session.audio.avi_audio.take() {
+                    player.stop();
+                }
                 self.app_mode = AppMode::OpeningMenu(OpeningMenuState::new(OpeningMenu::new(
                     original_save_slots(&self.resources.original_save_dir),
                 )));
@@ -714,11 +720,18 @@ where
         if input.confirm || input.cancel {
             player.set_skipped(true);
             self.avi_queue.pop();
+            // Stopping the cutscene must also stop its audio immediately.
+            if let Some(mut audio) = self.session.audio.avi_audio.take() {
+                audio.stop();
+            }
             return !self.avi_queue.is_empty();
         }
         OpeningAnimation::avi_player_update(player, update_tick.as_millis() as u32);
         if OpeningAnimation::avi_player_finished(player) || player.is_skipped() {
             self.avi_queue.pop();
+            if let Some(mut audio) = self.session.audio.avi_audio.take() {
+                audio.stop();
+            }
         }
         // When the queue drains, start the new-game enter script that was
         // deferred while the 3.avi cutscene played (SDLPAL uigame.c).

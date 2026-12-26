@@ -759,6 +759,9 @@ pub struct AviAudioPlayer {
     channels: usize,
     /// Audio blocks in movi order (01wb chunks), each already i16-converted.
     blocks: Vec<Vec<i16>>,
+    /// Live playback sink; kept so a skipped/finished cutscene can stop the
+    /// audio immediately instead of letting a detached sink run to completion.
+    sink: Option<Sink>,
     cursor: usize,
 }
 
@@ -768,28 +771,24 @@ impl AviAudioPlayer {
     /// Returns `None` when the file has no PCM mono audio stream, so callers
     /// can fall back to silent cutscene playback.
     pub fn new(audio: pal_assets::avi::AviAudioInfo, blocks: Vec<Vec<u8>>) -> Option<Self> {
-        // SDL PAL AVI audio is 8-bit PCM, mono or stereo; both are supported.
-        if !(1..=2).contains(&audio.channels)
-            || audio.bits_per_sample != 8
-            || audio.sample_rate == 0
-        {
+        // SDL PAL AVI audio is 8-bit PCM; the channel count comes from the
+        // stream header (mono or stereo). The `01wb` blocks are already
+        // interleaved at that channel count, so we convert each byte to a
+        // signed i16 sample in place and let rodio play the interleaved
+        // buffer with the matching channel count — exactly like SDL PAL
+        // feeds the raw buffer to SDL's audio converter.
+        if audio.channels == 0 || audio.bits_per_sample != 8 || audio.sample_rate == 0 {
             return None;
         }
         let channels = usize::from(audio.channels);
         let blocks = blocks
             .into_iter()
             .map(|block| {
-                let mut samples = Vec::with_capacity(block.len() * channels);
-                for sample in block {
-                    let pcm = (i16::from(sample) - 128) << 8;
-                    // Mono: one channel; stereo: duplicate to both channels
-                    // (SDL PAL feeds interleaved audio to SDL's converter, which
-                    // handles channel count; we keep it simple by duplicating).
-                    for _ in 0..channels {
-                        samples.push(pcm);
-                    }
-                }
-                samples
+                // 8-bit unsigned PCM centered at 128 -> signed i16, in place.
+                block
+                    .into_iter()
+                    .map(|sample| (i16::from(sample) - 128) << 8)
+                    .collect()
             })
             .collect();
         Some(Self {
@@ -799,6 +798,7 @@ impl AviAudioPlayer {
             sample_rate: audio.sample_rate,
             channels,
             blocks,
+            sink: None,
             cursor: 0,
         })
     }
@@ -825,15 +825,17 @@ impl AviAudioPlayer {
                 Arc::clone(&self.volume),
             ));
         }
-        sink.detach();
+        // Keep the sink handle so a skipped/finished cutscene can stop the
+        // audio immediately; a detached sink would run to completion.
+        self.sink = Some(sink);
         self.cursor = self.blocks.len();
     }
 
-    /// Stop any in-flight cutscene audio.
+    /// Stop any in-flight cutscene audio immediately.
     pub fn stop(&mut self) {
-        // Detached sinks are fire-and-forget; rodio has no per-sink handle list
-        // here, so playback simply runs to completion. Cursor tracking keeps the
-        // API symmetric with the video player.
+        if let Some(sink) = self.sink.take() {
+            sink.stop();
+        }
         self.cursor = 0;
     }
 
