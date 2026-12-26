@@ -15,14 +15,29 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// Default username when no config exists yet.
-pub const DEFAULT_USERNAME: &str = "player";
+/// Default username prefix when no config exists yet. A short random suffix is
+/// appended so two local instances do not collide by default; users can still
+/// set a unique name with `playserver config set <name>`.
+pub const DEFAULT_USERNAME_PREFIX: &str = "player";
 
 /// Persistent player configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PalConfig {
     /// Display name used when joining a multiplayer session.
     pub username: String,
+}
+
+/// Generate a default username with a short random suffix (e.g. `player-a3f`).
+///
+/// The suffix is 3 hex digits derived from the current nanosecond clock, enough
+/// to separate a handful of local instances without being unwieldy. Users who
+/// want a stable or memorable name should set one explicitly.
+fn default_username() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    format!("{DEFAULT_USERNAME_PREFIX}-{:03x}", nanos & 0xfff)
 }
 
 impl PalConfig {
@@ -35,11 +50,13 @@ impl PalConfig {
             .and_then(|text| serde_json::from_str::<Self>(&text).ok())
             .map(|mut config| {
                 if config.username.trim().is_empty() {
-                    config.username = DEFAULT_USERNAME.into();
+                    config.username = default_username();
                 }
                 config
             })
-            .unwrap_or_default()
+            .unwrap_or_else(|| PalConfig {
+                username: default_username(),
+            })
     }
 
     /// Persist the config to `path`, creating parent directories as needed.
@@ -71,7 +88,7 @@ impl PalConfig {
 impl Default for PalConfig {
     fn default() -> Self {
         Self {
-            username: DEFAULT_USERNAME.into(),
+            username: default_username(),
         }
     }
 }
@@ -106,7 +123,13 @@ mod tests {
         let path = std::env::temp_dir().join("pal_server_config_missing.rs");
         let _ = std::fs::remove_file(&path);
         let config = PalConfig::load(&path);
-        assert_eq!(config.username, DEFAULT_USERNAME);
+        // The default username carries a random suffix to avoid local collisions.
+        assert!(
+            config.username.starts_with(DEFAULT_USERNAME_PREFIX),
+            "expected prefix {DEFAULT_USERNAME_PREFIX}, got {}",
+            config.username
+        );
+        assert_ne!(config.username, DEFAULT_USERNAME_PREFIX);
     }
 
     #[test]
@@ -117,7 +140,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, r#"{"username":""}"#).unwrap();
         let loaded = PalConfig::load(&path);
-        assert_eq!(loaded.username, DEFAULT_USERNAME);
+        assert!(loaded.username.starts_with(DEFAULT_USERNAME_PREFIX));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

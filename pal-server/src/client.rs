@@ -129,10 +129,22 @@ pub async fn join_game_session(
 /// Run a plain stdin/stdout interactive chat console against `addr`.
 ///
 /// Type a line and press Enter to chat; `/quit` or EOF disconnects. Server
-/// messages (roster, chat, state) print as they arrive.
+/// messages (roster, chat, state) print as they arrive. When the server is not
+/// reachable, prints a hint to start `pal-server serve` first and exits cleanly
+/// rather than surfacing a raw OS error.
 pub async fn run_interactive(addr: &str) -> Result<(), String> {
     let config = crate::config::PalConfig::load(&crate::config::PalConfig::default_path());
-    let mut client = Client::connect(addr, &config.username).await?;
+    let mut client = match Client::connect(addr, &config.username).await {
+        Ok(client) => client,
+        Err(error) => {
+            eprintln!("could not connect to {addr}: {error}");
+            eprintln!("hint: start a server first with `pal-server serve`,");
+            eprintln!("      then run `playserver` again to join.");
+            eprintln!("      set a unique username with `playserver config set <name>`");
+            eprintln!("      if another player already uses yours.");
+            return Ok(());
+        }
+    };
     println!("connected to {addr} as {}", client.username);
     println!("type a message and press Enter; /quit to disconnect");
 

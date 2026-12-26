@@ -163,7 +163,9 @@ async fn handle_client(
     {
         let mut session = session.lock().await;
         if session.players.contains_key(&username) {
-            return Err(format!("username {username} already taken"));
+            return Err(format!(
+                "username '{username}' already taken; set a unique name with `playserver config set <name>`"
+            ));
         }
         let slot = next_party_slot(&session);
         session.players.insert(
