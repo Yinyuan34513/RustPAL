@@ -40,6 +40,10 @@ use super::UI_TIME_QUANTUM_MS;
 
 const OPENING_MENU_MUSIC: u16 = 4;
 const DIALOG_POLL_INTERVAL_MS: u64 = 8;
+/// Default pal-server address used when the Multiplayer menu entry connects
+/// without an explicit address. Kept here so pal-desktop does not depend on
+/// the server crate; the launcher may override it via the join hook.
+const PAL_SERVER_DEFAULT_ADDR: &str = "127.0.0.1:7800";
 
 pub(super) struct AdvanceControl {
     pub(super) exit_requested: bool,
@@ -808,11 +812,25 @@ where
                     }
                 }
                 OpeningMenuAction::Multiplayer => {
-                    // Win95/98 online play: the `playserver` CLI handles the
-                    // actual connection and TUI dashboard. Here we just note the
-                    // intent and return to the menu; launching the server/client
-                    // is a separate process concern.
-                    set_title("Rust-PAL [multiplayer: run `playserver tui` to join]");
+                    // Win95/98 online play: the launcher-provided hook connects to
+                    // a pal-server session. When no hook is wired (e.g. headless
+                    // or no server crate linked), fall back to a CLI hint.
+                    let joined = self
+                        .resources
+                        .multiplayer_join
+                        .as_ref()
+                        .map(|join| join(PAL_SERVER_DEFAULT_ADDR.to_owned(), false));
+                    match joined {
+                        Some(Ok(())) => {
+                            set_title("Rust-PAL [multiplayer: joined session]");
+                        }
+                        Some(Err(reason)) => {
+                            set_title(&format!("Rust-PAL [multiplayer: {reason}]"));
+                        }
+                        None => {
+                            set_title("Rust-PAL [multiplayer: run `playserver tui` to join]");
+                        }
+                    }
                     self.app_mode = AppMode::OpeningMenu(OpeningMenuState::new(OpeningMenu::new(
                         original_save_slots(&self.resources.original_save_dir),
                     )));

@@ -34,6 +34,21 @@ pub enum Message {
     Chat { from: String, text: String },
     /// Client -> server: a state-sync request from a specific player.
     SyncRequest { username: String },
+    /// Client -> server: request to become the host of a new game session.
+    HostJoin { username: String },
+    /// Client -> server: request to join an existing hosted game session.
+    ClientJoin { username: String },
+    /// Server -> client: confirm the caller's role (host or client) and the
+    /// current host's username, so the client knows whether to wait for a
+    /// host or start hosting.
+    SessionRole { is_host: bool, host: Option<String> },
+    /// Host -> server: a full `GameSnapshot` (encoded engine state) to sync to
+    /// all clients. The server relays it verbatim; clients apply it via
+    /// `GameState::restore_snapshot`.
+    StateSync { host: String, bytes: Vec<u8> },
+    /// Client -> server: a player input action to forward to the host. The
+    /// host applies it to its authoritative `GameState`.
+    ActionForward { from: String, action: Vec<u8> },
     /// Server -> client: keep-alive / liveness probe.
     Ping,
     /// Server -> client: keep-alive response.
@@ -155,6 +170,24 @@ mod tests {
             }),
             Message::SyncRequest {
                 username: "ali".into(),
+            },
+            Message::HostJoin {
+                username: "host".into(),
+            },
+            Message::ClientJoin {
+                username: "client".into(),
+            },
+            Message::SessionRole {
+                is_host: true,
+                host: Some("host".into()),
+            },
+            Message::StateSync {
+                host: "host".into(),
+                bytes: vec![1, 2, 3, 4],
+            },
+            Message::ActionForward {
+                from: "client".into(),
+                action: vec![9, 8, 7],
             },
             Message::Ping,
             Message::Pong,

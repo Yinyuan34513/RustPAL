@@ -105,4 +105,13 @@ pub struct GameResources {
     pub rng_archive: RngArchive,
     pub original_save_dir: PathBuf,
     pub snapshot_path: PathBuf,
+    /// Pluggable multiplayer join hook, provided by the launcher. When the main
+    /// menu selects Multiplayer, this is called with the server address and
+    /// whether the player wants to host. Returns `Err(reason)` to show a title
+    /// and stay on the menu. The launcher wires this to `pal_server::client`
+    /// so pal-desktop itself never depends on the server crate (no cycle).
+    pub multiplayer_join: Option<MultiplayerJoin>,
 }
+
+/// Type-erased multiplayer join callback: `(server_addr, host) -> Result<(), String>`.
+pub type MultiplayerJoin = Box<dyn Fn(String, bool) -> Result<(), String> + Send>;

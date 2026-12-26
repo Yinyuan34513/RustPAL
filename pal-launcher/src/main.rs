@@ -176,11 +176,42 @@ fn run_desktop(boot: BootstrappedGame, music_backend: pal_desktop::audio::MusicB
             rng_archive,
             original_save_dir: data_dir.clone(),
             snapshot_path: workspace_snapshot_path(),
+            multiplayer_join: Some(Box::new(|addr, host| multiplayer_join(&addr, host))),
         },
         move |number, map_override, sprites| {
             load_runtime_scene_with_map(&scene_data_dir, &scene_data, number, map_override, sprites)
         },
     );
+}
+
+/// Connect to a pal-server session and report the confirmed role.
+///
+/// Runs a one-shot tokio runtime because the main-menu handler is synchronous;
+/// the join is short (connect + role confirmation), so a brief blocking wait is
+/// acceptable. Returns `Err(reason)` when the server is unreachable or the
+/// session role cannot be confirmed.
+fn multiplayer_join(addr: &str, host: bool) -> Result<(), String> {
+    let config =
+        pal_server::config::PalConfig::load(&pal_server::config::PalConfig::default_path());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let (client, info) = runtime
+        .block_on(pal_server::client::join_game_session(
+            addr,
+            &config.username,
+            host,
+        ))
+        .map_err(|e| e.to_string())?;
+    eprintln!(
+        "multiplayer: joined {addr} as {} (host={})",
+        client.username, info.is_host
+    );
+    // The client connection is kept alive by the runtime for the process
+    // lifetime; a full game-state sync loop is a future extension.
+    std::mem::forget(runtime);
+    Ok(())
 }
 
 fn run_scene_editor(

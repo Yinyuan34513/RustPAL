@@ -35,6 +35,8 @@ pub struct Session {
     /// Current game-state snapshot, updated by the host client.
     state: GameStateSnapshot,
     tick: u64,
+    /// Username of the current game host, when a host has claimed the session.
+    host: Option<String>,
 }
 
 impl Session {
@@ -77,6 +79,31 @@ impl Session {
         for player in self.players.values() {
             let _ = player.tx.send(message.clone());
         }
+    }
+
+    /// Send a message to one specific player by username.
+    fn send_to(&self, username: &str, message: &Message) -> bool {
+        self.players
+            .get(username)
+            .is_some_and(|p| p.tx.send(message.clone()).is_ok())
+    }
+
+    /// Broadcast to every player except one (used to relay host->clients).
+    fn broadcast_except(&self, except: &str, message: &Message) {
+        for (name, player) in &self.players {
+            if name != except {
+                let _ = player.tx.send(message.clone());
+            }
+        }
+    }
+
+    /// Confirm a player's session role (host or client) and the current host.
+    fn send_session_role(&self, username: &str, is_host: bool) {
+        let message = Message::SessionRole {
+            is_host,
+            host: self.host.clone(),
+        };
+        let _ = self.send_to(username, &message);
     }
 }
 
@@ -192,10 +219,14 @@ async fn handle_client(
     });
 
     let result = join.await.map_err(|e| e.to_string())?;
-    // Cleanup: remove the player and notify peers.
+    // Cleanup: remove the player and notify peers. If the departing player was
+    // the host, clear the host so the next HostJoin can claim the session.
     {
         let mut session = session.lock().await;
         session.players.remove(&username);
+        if session.host.as_deref() == Some(username.as_str()) {
+            session.host = None;
+        }
         session.broadcast_roster();
     }
     eprintln!("player {username} ({peer}) left");
@@ -223,6 +254,55 @@ async fn handle_input(
             let mut session = session.lock().await;
             session.state = snapshot.clone();
             session.broadcast_state();
+        }
+        Message::HostJoin { .. } => {
+            // Claim the host role; if already hosted by someone else, reject.
+            let mut session = session.lock().await;
+            match &session.host {
+                Some(host) if host != username => {
+                    let role = Message::SessionRole {
+                        is_host: false,
+                        host: Some(host.clone()),
+                    };
+                    let _ = session.send_to(username, &role);
+                }
+                _ => {
+                    session.host = Some(username.into());
+                    session.send_session_role(username, true);
+                    session.broadcast_roster();
+                }
+            }
+        }
+        Message::ClientJoin { .. } => {
+            // Join as a client; confirm role and current host.
+            let session = session.lock().await;
+            session.send_session_role(username, false);
+        }
+        Message::StateSync { host, bytes } => {
+            // Relay the host's encoded GameSnapshot to every non-host client.
+            let session = session.lock().await;
+            if session.host.as_deref() == Some(host.as_str()) {
+                session.broadcast_except(
+                    host,
+                    &Message::StateSync {
+                        host: host.clone(),
+                        bytes: bytes.clone(),
+                    },
+                );
+            }
+        }
+        Message::ActionForward { from, action } => {
+            // Forward a client's input action to the host.
+            let session = session.lock().await;
+            if let Some(host) = session.host.clone() {
+                let _ = session.send_to(
+                    &host,
+                    &Message::ActionForward {
+                        from: from.clone(),
+                        action: action.clone(),
+                    },
+                );
+            }
         }
         Message::Ping => {}
         _ => {}

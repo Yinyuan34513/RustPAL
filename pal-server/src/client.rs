@@ -38,6 +38,40 @@ impl Client {
         Ok(client)
     }
 
+    /// Claim the host role for a new game session.
+    pub async fn host_join(&mut self) -> Result<(), String> {
+        self.send(&Message::HostJoin {
+            username: self.username.clone(),
+        })
+        .await
+    }
+
+    /// Join an existing hosted game session as a client.
+    pub async fn client_join(&mut self) -> Result<(), String> {
+        self.send(&Message::ClientJoin {
+            username: self.username.clone(),
+        })
+        .await
+    }
+
+    /// Push an encoded `GameSnapshot` to sync the authoritative state to peers.
+    pub async fn state_sync(&mut self, bytes: Vec<u8>) -> Result<(), String> {
+        self.send(&Message::StateSync {
+            host: self.username.clone(),
+            bytes,
+        })
+        .await
+    }
+
+    /// Forward a player input action to the host.
+    pub async fn action_forward(&mut self, action: Vec<u8>) -> Result<(), String> {
+        self.send(&Message::ActionForward {
+            from: self.username.clone(),
+            action,
+        })
+        .await
+    }
+
     /// Send one framed message.
     pub async fn send(&mut self, message: &Message) -> Result<(), String> {
         protocol::write_frame(&mut self.writer, message).await
@@ -50,6 +84,45 @@ impl Client {
             None => return Ok(None),
         };
         Ok(Some(protocol::decode_payload(&payload)?))
+    }
+}
+
+/// Result of joining a game session: whether this client is the host and who
+/// the current host is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GameSessionInfo {
+    pub is_host: bool,
+    pub host: Option<String>,
+}
+
+/// Connect to `addr` and join a game session, returning the client and its
+/// confirmed role. Sends [`Message::HostJoin`] when `host` is true, otherwise
+/// [`Message::ClientJoin`], then waits for the server's [`Message::SessionRole`]
+/// confirmation (with a short timeout so a missing server does not hang).
+pub async fn join_game_session(
+    addr: &str,
+    username: &str,
+    host: bool,
+) -> Result<(Client, GameSessionInfo), String> {
+    let mut client = Client::connect(addr, username).await?;
+    if host {
+        client.host_join().await?;
+    } else {
+        client.client_join().await?;
+    }
+    // Wait for the SessionRole confirmation.
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(5);
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            return Err("timed out waiting for session role".into());
+        }
+        match client.recv().await? {
+            Some(Message::SessionRole { is_host, host }) => {
+                return Ok((client, GameSessionInfo { is_host, host }));
+            }
+            Some(_) => continue,
+            None => return Err("server closed before session role".into()),
+        }
     }
 }
 
