@@ -148,25 +148,13 @@ pub fn parse(data: &[u8]) -> Option<AviFile> {
         pos = body_end + (len & 1);
     }
 
-    // Collect movi chunks (video 00dc and audio 01wb) in file order.
+    // Collect movi chunks (video 00dc and audio 01wb) in file order. Win95/98
+    // AVI files nest media chunks inside LIST('rec') containers, so recurse
+    // one level into LIST chunks; DOS-style flat movi also works.
     let movi = find_list(data, b"movi")?;
     let movi_end =
         movi + 8 + u32::from_le_bytes(data.get(movi + 4..movi + 8)?.try_into().ok()?) as usize;
-    let mut pos = movi + 12;
-    while pos + 8 <= movi_end {
-        let tag = data.get(pos..pos + 4)?;
-        let len = u32::from_le_bytes(data.get(pos + 4..pos + 8)?.try_into().ok()?) as usize;
-        let body = pos + 8;
-        let body_end = body.checked_add(len)?;
-        if body_end > data.len() {
-            return None;
-        }
-        if tag == b"00dc" || tag == b"01wb" {
-            let fourcc: [u8; 4] = tag.try_into().ok()?;
-            chunks.push((fourcc, data.get(body..body_end)?.to_vec()));
-        }
-        pos = body_end + (len & 1);
-    }
+    collect_movi_chunks(data, movi + 12, movi_end, &mut chunks)?;
 
     let video = video?;
     Some(AviFile {
@@ -175,6 +163,39 @@ pub fn parse(data: &[u8]) -> Option<AviFile> {
         chunks,
         cursor: 0,
     })
+}
+
+/// Collect media chunks from a movi region, recursing into nested LIST containers.
+///
+/// Win95/98 AVI files nest `00dc`/`01wb` media chunks inside `LIST('rec')`
+/// containers; DOS-style flat movi lists them directly. Both are handled here
+/// in file order so playback sees video and audio interleaved correctly.
+fn collect_movi_chunks(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    chunks: &mut Vec<([u8; 4], Vec<u8>)>,
+) -> Option<()> {
+    let mut pos = start;
+    while pos + 8 <= end {
+        let tag = data.get(pos..pos + 4)?;
+        let len = u32::from_le_bytes(data.get(pos + 4..pos + 8)?.try_into().ok()?) as usize;
+        let body = pos + 8;
+        let body_end = body.checked_add(len)?.min(end);
+        if body_end > data.len() {
+            return None;
+        }
+        if tag == b"00dc" || tag == b"01wb" {
+            let fourcc: [u8; 4] = tag.try_into().ok()?;
+            chunks.push((fourcc, data.get(body..body_end)?.to_vec()));
+        } else if tag == b"LIST" && body + 4 <= body_end {
+            // Nested container (e.g. LIST('rec')): recurse into its contents.
+            let inner_start = body + 4;
+            collect_movi_chunks(data, inner_start, body_end, chunks)?;
+        }
+        pos = body_end + (len & 1);
+    }
+    Some(())
 }
 
 /// Find a top-level RIFF LIST by fourcc, skipping non-LIST chunks (e.g. JUNK).
@@ -506,6 +527,89 @@ mod tests {
         assert_eq!(audio.sample_rate, 22050);
         assert_eq!(audio.bits_per_sample, 8);
         // Two movi chunks collected in order.
+        let first = avi.next_chunk().expect("first chunk");
+        assert_eq!(first.0, *b"01wb");
+        let second = avi.next_chunk().expect("second chunk");
+        assert_eq!(second.0, *b"00dc");
+        assert!(avi.next_chunk().is_none());
+    }
+
+    /// Build a minimal AVI whose movi nests media chunks inside LIST('rec')
+    /// containers, mirroring Win95/98 SDL PAL packages.
+    fn nested_rec_avi() -> Vec<u8> {
+        let mut hdrl = Vec::new();
+        let mut avih = vec![0u8; 56];
+        avih[..4].copy_from_slice(&66667u32.to_le_bytes());
+        hdrl.extend_from_slice(b"avih");
+        hdrl.extend_from_slice(&(avih.len() as u32).to_le_bytes());
+        hdrl.extend_from_slice(&avih);
+        let mut strl = Vec::new();
+        let mut strh = vec![0u8; 48];
+        strh[..4].copy_from_slice(b"vids");
+        strl.extend_from_slice(b"strh");
+        strl.extend_from_slice(&(strh.len() as u32).to_le_bytes());
+        strl.extend_from_slice(&strh);
+        let mut strf = vec![0u8; 40];
+        strf[..4].copy_from_slice(&40u32.to_le_bytes());
+        strf[4..8].copy_from_slice(&288u32.to_le_bytes());
+        strf[8..12].copy_from_slice(&180u32.to_le_bytes());
+        strf[12..14].copy_from_slice(&1u16.to_le_bytes());
+        strf[14..16].copy_from_slice(&16u16.to_le_bytes());
+        strf[16..20].copy_from_slice(&CODEC_CRAM.to_le_bytes());
+        strl.extend_from_slice(b"strf");
+        strl.extend_from_slice(&(strf.len() as u32).to_le_bytes());
+        strl.extend_from_slice(&strf);
+        hdrl.extend_from_slice(b"LIST");
+        hdrl.extend_from_slice(&((strl.len() + 4) as u32).to_le_bytes());
+        hdrl.extend_from_slice(b"strl");
+        hdrl.extend_from_slice(&strl);
+        let mut hdrl_list = Vec::new();
+        hdrl_list.extend_from_slice(b"LIST");
+        hdrl_list.extend_from_slice(&((hdrl.len() + 4) as u32).to_le_bytes());
+        hdrl_list.extend_from_slice(b"hdrl");
+        hdrl_list.extend_from_slice(&hdrl);
+
+        // movi wraps each media pair in a LIST('rec') container.
+        let audio_data = vec![128u8; 16];
+        let video_data = vec![0u8; 8];
+        let mut rec = Vec::new();
+        rec.extend_from_slice(b"01wb");
+        rec.extend_from_slice(&(audio_data.len() as u32).to_le_bytes());
+        rec.extend_from_slice(&audio_data);
+        rec.extend_from_slice(b"00dc");
+        rec.extend_from_slice(&(video_data.len() as u32).to_le_bytes());
+        rec.extend_from_slice(&video_data);
+        let mut rec_list = Vec::new();
+        rec_list.extend_from_slice(b"LIST");
+        rec_list.extend_from_slice(&((rec.len() + 4) as u32).to_le_bytes());
+        rec_list.extend_from_slice(b"rec ");
+        rec_list.extend_from_slice(&rec);
+
+        let mut movi = Vec::new();
+        movi.extend_from_slice(&rec_list);
+        let mut movi_list = Vec::new();
+        movi_list.extend_from_slice(b"LIST");
+        movi_list.extend_from_slice(&((movi.len() + 4) as u32).to_le_bytes());
+        movi_list.extend_from_slice(b"movi");
+        movi_list.extend_from_slice(&movi);
+
+        let mut body = Vec::new();
+        body.extend_from_slice(&hdrl_list);
+        body.extend_from_slice(&movi_list);
+        let mut avi = Vec::new();
+        avi.extend_from_slice(b"RIFF");
+        avi.extend_from_slice(&((body.len() + 4) as u32).to_le_bytes());
+        avi.extend_from_slice(b"AVI ");
+        avi.extend_from_slice(&body);
+        avi
+    }
+
+    #[test]
+    fn collects_chunks_nested_in_rec_lists() {
+        // Win95/98 AVI nests media inside LIST('rec'); the parser must recurse
+        // and still collect both chunks in file order.
+        let mut avi = parse(&nested_rec_avi()).expect("nested avi parses");
+        assert_eq!(avi.video().width, 288);
         let first = avi.next_chunk().expect("first chunk");
         assert_eq!(first.0, *b"01wb");
         let second = avi.next_chunk().expect("second chunk");

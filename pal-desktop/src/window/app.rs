@@ -108,6 +108,9 @@ pub(super) struct DesktopApp<L> {
     /// Win95/98 cutscene queue (`3.avi` .. `6.avi`); blocks gameplay while
     /// non-empty, mirroring SDLPAL's blocking `PAL_PlayAVI` calls.
     avi_queue: Vec<AviPlayer>,
+    /// New-game enter script deferred while a Win95/98 cutscene plays; starts
+    /// when the queue drains (SDLPAL plays 3.avi before the story begins).
+    pending_new_game_enter_script: Option<u16>,
 }
 
 impl<L> DesktopApp<L>
@@ -166,6 +169,7 @@ where
             minimap_enabled: true,
             minimap_cache: MiniMapCache::default(),
             avi_queue: Vec::new(),
+            pending_new_game_enter_script: None,
         }
     }
 
@@ -716,6 +720,19 @@ where
         if OpeningAnimation::avi_player_finished(player) || player.is_skipped() {
             self.avi_queue.pop();
         }
+        // When the queue drains, start the new-game enter script that was
+        // deferred while the 3.avi cutscene played (SDLPAL uigame.c).
+        if self.avi_queue.is_empty() {
+            if let Some(enter_script) = self.pending_new_game_enter_script.take() {
+                if enter_script != 0 {
+                    self.scripts.start(pal_core::scene::TriggerRequest {
+                        object_id: 0xffff,
+                        script_entry: enter_script,
+                        kind: pal_core::scene::TriggerKind::Touch,
+                    });
+                }
+            }
+        }
         !self.avi_queue.is_empty()
     }
 
@@ -735,13 +752,18 @@ where
                     self.session.clear_transient_interaction();
                     self.session.audio.music.stop();
                     // Win95/98 plays 3.avi after the new-game confirmation
-                    // (SDLPAL uigame.c); DOS releases have no such cutscene.
+                    // (SDLPAL uigame.c PAL_OpeningMenu); DOS releases have no
+                    // such cutscene. The scene and enter script are prepared
+                    // behind the cutscene; when the queue is active the enter
+                    // script is deferred until the cutscene drains.
                     self.queue_cutscene(3);
                     self.session.visual.prepare_scene_fade_in();
                     let enter_script = self
                         .game
                         .scene_enter_script(self.resources.initial_enter_script);
-                    if enter_script != 0 {
+                    if !self.avi_queue.is_empty() {
+                        self.pending_new_game_enter_script = Some(enter_script);
+                    } else if enter_script != 0 {
                         self.scripts.start(pal_core::scene::TriggerRequest {
                             object_id: 0xffff,
                             script_entry: enter_script,

@@ -420,36 +420,42 @@ impl OpeningAnimation {
                     }
                 }
                 // When 1.avi ends, hand off to the 2.avi splash cutscene when
-                // present; otherwise fall through to the trademark hold.
-                let action = if matches!(next, OpeningAnimationPhase::TrademarkHold { .. })
+                // present; otherwise fall through to the trademark hold. The
+                // hand-off must set `next` (not mutate `self.phase`) because the
+                // caller assigns `self.phase = next_phase` after this match.
+                let mut action = OpeningAnimationAction::None;
+                if matches!(next, OpeningAnimationPhase::TrademarkHold { .. })
                     && self.avi_splash.is_some()
                 {
-                    self.phase = OpeningAnimationPhase::AviSplash;
-                    OpeningAnimationAction::PlayAviSplash
-                } else {
-                    OpeningAnimationAction::None
-                };
+                    next = OpeningAnimationPhase::AviSplash;
+                    action = OpeningAnimationAction::PlayAviSplash;
+                }
                 (next, changed, action)
             }
             OpeningAnimationPhase::AviSplash => {
-                // Win95/98 `2.avi` replaces the FBP splash; finish or skip to
-                // the palette-fade splash phase.
-                let mut next = OpeningAnimationPhase::Splash;
+                // SDL PAL's PAL_SplashScreen does `if (PAL_PlayAVI("2.avi")) return;`
+                // — when 2.avi plays, it returns immediately and never shows the
+                // crane/FBP splash. So when 2.avi finishes (or is skipped), we go
+                // straight to Finished, not to the Splash phase.
+                let mut next = OpeningAnimationPhase::Finished;
                 let mut changed = false;
                 if let Some(player) = self.avi_splash.as_mut() {
                     if input.confirm || input.cancel {
-                        next = OpeningAnimationPhase::Splash;
+                        // Skipped: SDL PAL would fall through to the DOS splash,
+                        // but we've already committed to the Win95 path; go to
+                        // Finished to avoid the crane image.
+                        next = OpeningAnimationPhase::Finished;
                     } else {
                         changed = player.update(elapsed_ms);
                         next = if player.is_finished() {
-                            OpeningAnimationPhase::Splash
+                            OpeningAnimationPhase::Finished
                         } else {
                             OpeningAnimationPhase::AviSplash
                         };
                     }
                 }
-                let action = if next == OpeningAnimationPhase::Splash {
-                    OpeningAnimationAction::PlayTitleMusic
+                let action = if matches!(next, OpeningAnimationPhase::Finished) {
+                    OpeningAnimationAction::Finished
                 } else {
                     OpeningAnimationAction::None
                 };
@@ -839,6 +845,114 @@ mod tests {
             splash_frame_accumulator_ms: 0,
             splash_palette_ms: SPLASH_PALETTE_FADE_MS,
         }
+    }
+
+    /// Regression: when 1.avi finishes and 2.avi is available, the animation
+    /// must transition into `AviSplash` (not stay on `TrademarkHold`). The
+    /// hand-off sets `next` so the caller's `self.phase = next_phase` keeps it.
+    ///
+    /// The first update starts 1.avi audio (`PlayAvi` takes priority); the
+    /// second update sees the finished cutscene and hands off to 2.avi.
+    #[test]
+    fn avi_handoff_enters_splash_phase_when_splash_cutscene_exists() {
+        let mut animation = opening_animation(OpeningAnimationPhase::Avi);
+        animation.avi = Some(finished_test_player());
+        animation.avi_splash = Some(finished_test_player());
+
+        // First frame: audio start takes priority, but the phase already
+        // hands off to AviSplash because the 2-frame cutscene is finished.
+        let (_, action) = animation
+            .update(100, GameInput::default(), &test_rng())
+            .unwrap();
+        assert_eq!(action, OpeningAnimationAction::PlayAvi);
+        assert!(matches!(animation.phase, OpeningAnimationPhase::AviSplash));
+
+        // Second frame: now in AviSplash, the splash cutscene finishes. SDL PAL's
+        // PAL_SplashScreen does `if (PAL_PlayAVI("2.avi")) return;` — when 2.avi
+        // plays, it returns immediately and never shows the crane/FBP splash, so
+        // we go straight to Finished (not Splash with title music).
+        let (_, action) = animation
+            .update(100, GameInput::default(), &test_rng())
+            .unwrap();
+        assert_eq!(action, OpeningAnimationAction::Finished);
+        assert!(matches!(animation.phase, OpeningAnimationPhase::Finished));
+    }
+
+    /// A 2-frame single-color cutscene that finishes after one update.
+    fn finished_test_player() -> AviPlayer {
+        // Build a 2-frame AVI by hand: one solid-color 00dc chunk per frame.
+        let avi_bytes = test_avi_bytes(2);
+        let avi = pal_assets::avi::parse(&avi_bytes).expect("test avi parses");
+        AviPlayer::new(avi).expect("test avi player builds")
+    }
+
+    fn test_rng() -> RngArchive {
+        RngArchive::new(&[8, 0, 0, 0, 8, 0, 0, 0]).unwrap()
+    }
+
+    /// Build a minimal video-only AVI with `frames` solid-color 00dc chunks.
+    /// Each frame is 288x180; the CRAM stream is one solid block per 4x4 tile.
+    fn test_avi_bytes(frames: usize) -> Vec<u8> {
+        let mut hdrl = Vec::new();
+        let mut avih = vec![0u8; 56];
+        avih[..4].copy_from_slice(&66_667u32.to_le_bytes());
+        hdrl.extend_from_slice(b"avih");
+        hdrl.extend_from_slice(&(avih.len() as u32).to_le_bytes());
+        hdrl.extend_from_slice(&avih);
+        let mut strl = Vec::new();
+        let mut strh = vec![0u8; 48];
+        strh[..4].copy_from_slice(b"vids");
+        strl.extend_from_slice(b"strh");
+        strl.extend_from_slice(&(strh.len() as u32).to_le_bytes());
+        strl.extend_from_slice(&strh);
+        let mut strf = vec![0u8; 40];
+        strf[..4].copy_from_slice(&40u32.to_le_bytes());
+        strf[4..8].copy_from_slice(&288u32.to_le_bytes());
+        strf[8..12].copy_from_slice(&180u32.to_le_bytes());
+        strf[12..14].copy_from_slice(&1u16.to_le_bytes());
+        strf[14..16].copy_from_slice(&16u16.to_le_bytes());
+        strf[16..20].copy_from_slice(&u32::from_le_bytes(*b"CRAM").to_le_bytes());
+        strl.extend_from_slice(b"strf");
+        strl.extend_from_slice(&(strf.len() as u32).to_le_bytes());
+        strl.extend_from_slice(&strf);
+        hdrl.extend_from_slice(b"LIST");
+        hdrl.extend_from_slice(&((strl.len() + 4) as u32).to_le_bytes());
+        hdrl.extend_from_slice(b"strl");
+        hdrl.extend_from_slice(&strl);
+        let mut hdrl_list = Vec::new();
+        hdrl_list.extend_from_slice(b"LIST");
+        hdrl_list.extend_from_slice(&((hdrl.len() + 4) as u32).to_le_bytes());
+        hdrl_list.extend_from_slice(b"hdrl");
+        hdrl_list.extend_from_slice(&hdrl);
+
+        // 288x180 = 72*45 = 3240 solid blocks of color 0x9234. Solid encoding
+        // requires byte_b >= 0x80 (and (byte_b & 0xFC) != 0x84); color is
+        // (byte_b << 8) | byte_a, so byte_a=0x34, byte_b=0x92.
+        let mut frame_data = Vec::new();
+        for _ in 0..3240 {
+            frame_data.extend_from_slice(&[0x34, 0x92]);
+        }
+        let mut movi = Vec::new();
+        for _ in 0..frames {
+            movi.extend_from_slice(b"00dc");
+            movi.extend_from_slice(&(frame_data.len() as u32).to_le_bytes());
+            movi.extend_from_slice(&frame_data);
+        }
+        let mut movi_list = Vec::new();
+        movi_list.extend_from_slice(b"LIST");
+        movi_list.extend_from_slice(&((movi.len() + 4) as u32).to_le_bytes());
+        movi_list.extend_from_slice(b"movi");
+        movi_list.extend_from_slice(&movi);
+
+        let mut body = Vec::new();
+        body.extend_from_slice(&hdrl_list);
+        body.extend_from_slice(&movi_list);
+        let mut avi = Vec::new();
+        avi.extend_from_slice(b"RIFF");
+        avi.extend_from_slice(&((body.len() + 4) as u32).to_le_bytes());
+        avi.extend_from_slice(b"AVI ");
+        avi.extend_from_slice(&body);
+        avi
     }
 
     #[test]

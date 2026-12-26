@@ -3,6 +3,7 @@ name = "pal-core"
 version = "0.1.0"
 edition = "2021"
 description = "仙剑奇侠传 Rust 版 - 核心游戏引擎"
+license = "GPL-3.0-or-later"
 
 [dependencies]
 pal-assets = { path = "../pal-assets" }

@@ -3,6 +3,7 @@ name = "pal-desktop"
 version = "0.1.0"
 edition = "2021"
 description = "仙剑奇侠传 Rust 版 - 桌面端入口"
+license = "GPL-3.0-or-later"
 
 [dependencies]
 pal-core = { path = "../pal-core" }

@@ -156,19 +156,24 @@ pub(super) fn bootstrap(data_dir: PathBuf, sound_font_path: Option<&Path>) -> Bo
         .day
         .clone();
     let fbp_archive = load_fbp_archive(&data_dir).expect("failed to load FBP.MKF");
+    // Win95/98 cutscenes; DOS releases ship none, so all slots stay None.
+    let avi: Vec<Option<pal_assets::avi::AviFile>> = (1..=6u8)
+        .map(|index| pal_assets::avi::load_from_data_dir(&data_dir, &format!("{index}.AVI")))
+        .collect();
+    // SDLPAL's MAINMENU_BACKGROUND_FBPNUM is `(fIsWIN95 ? 2 : 60)`: Win95/98
+    // packages use FBP picture 2, DOS uses 60. Detect the version by the
+    // presence of 1.avi (the trademark cutscene only ships with Win95/98).
+    let is_win95 = avi.first().is_some_and(|slot| slot.is_some());
+    let menu_background_fbp = if is_win95 { 2 } else { 60 };
     let opening_background = Bitmap::from_indexed(
-        fbp_archive
-            .frame(60)
-            .expect("FBP.MKF opening menu background 60 is missing"),
+        fbp_archive.frame(menu_background_fbp).unwrap_or_else(|| {
+            panic!("FBP.MKF opening menu background {menu_background_fbp} is missing")
+        }),
         SCREEN_WIDTH as u16,
         SCREEN_HEIGHT as u16,
         &palette,
     );
     let rng_archive = load_rng_archive(&data_dir).expect("failed to load RNG.MKF");
-    // Win95/98 cutscenes; DOS releases ship none, so all slots stay None.
-    let avi: Vec<Option<pal_assets::avi::AviFile>> = (1..=6u8)
-        .map(|index| pal_assets::avi::load_from_data_dir(&data_dir, &format!("{index}.AVI")))
-        .collect();
     let scene_data = load_scene_data(&data_dir).expect("failed to load scene data");
     let (text, font) = load_text_resources(&data_dir).expect("failed to load text resources");
     let item_descriptions = load_item_descriptions(&data_dir).unwrap_or_else(|| {

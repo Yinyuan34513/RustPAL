@@ -745,7 +745,7 @@ impl SoundEffects {
     }
 }
 
-/// Win95/98 AVI cutscene audio: interleaved 8-bit mono PCM blocks.
+/// Win95/98 AVI cutscene audio: interleaved 8-bit PCM blocks (mono or stereo).
 ///
 /// SDLPAL feeds `01wb` chunks through SDL's audio converter into a ring buffer;
 /// Rust-PAL decodes each block to i16 (centered at 0) and appends it to a sink
@@ -756,6 +756,7 @@ pub struct AviAudioPlayer {
     volume: Arc<AtomicU8>,
     enabled: bool,
     sample_rate: u32,
+    channels: usize,
     /// Audio blocks in movi order (01wb chunks), each already i16-converted.
     blocks: Vec<Vec<i16>>,
     cursor: usize,
@@ -767,16 +768,28 @@ impl AviAudioPlayer {
     /// Returns `None` when the file has no PCM mono audio stream, so callers
     /// can fall back to silent cutscene playback.
     pub fn new(audio: pal_assets::avi::AviAudioInfo, blocks: Vec<Vec<u8>>) -> Option<Self> {
-        if audio.channels != 1 || audio.bits_per_sample != 8 || audio.sample_rate == 0 {
+        // SDL PAL AVI audio is 8-bit PCM, mono or stereo; both are supported.
+        if !(1..=2).contains(&audio.channels)
+            || audio.bits_per_sample != 8
+            || audio.sample_rate == 0
+        {
             return None;
         }
+        let channels = usize::from(audio.channels);
         let blocks = blocks
             .into_iter()
             .map(|block| {
-                block
-                    .into_iter()
-                    .map(|sample| (i16::from(sample) - 128) << 8)
-                    .collect()
+                let mut samples = Vec::with_capacity(block.len() * channels);
+                for sample in block {
+                    let pcm = (i16::from(sample) - 128) << 8;
+                    // Mono: one channel; stereo: duplicate to both channels
+                    // (SDL PAL feeds interleaved audio to SDL's converter, which
+                    // handles channel count; we keep it simple by duplicating).
+                    for _ in 0..channels {
+                        samples.push(pcm);
+                    }
+                }
+                samples
             })
             .collect();
         Some(Self {
@@ -784,6 +797,7 @@ impl AviAudioPlayer {
             volume: Arc::new(AtomicU8::new(DEFAULT_SOUND_VOLUME)),
             enabled: true,
             sample_rate: audio.sample_rate,
+            channels,
             blocks,
             cursor: 0,
         })
@@ -807,7 +821,7 @@ impl AviAudioPlayer {
                 continue;
             }
             sink.append(DynamicVolume::new(
-                SamplesBuffer::new(1, self.sample_rate, block.clone()),
+                SamplesBuffer::new(self.channels as u16, self.sample_rate, block.clone()),
                 Arc::clone(&self.volume),
             ));
         }

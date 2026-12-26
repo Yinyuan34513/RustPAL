@@ -3,6 +3,7 @@ name = "pal-godot-exporter"
 version = "0.1.0"
 edition = "2021"
 description = "Offline conversion of locally owned PAL assets for Godot"
+license = "GPL-3.0-or-later"
 
 [dependencies]
 encoding_rs = "0.8"

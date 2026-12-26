@@ -3,6 +3,7 @@ name = "pal-assets"
 version = "0.1.0"
 edition = "2021"
 description = "仙剑奇侠传 Rust 版 - 资源加载与解析"
+license = "GPL-3.0-or-later"
 
 [dependencies]
 encoding_rs = "0.8"
