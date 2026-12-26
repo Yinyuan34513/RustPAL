@@ -12,6 +12,7 @@ pub(super) struct HeldInput {
     direction_pressed: Option<Direction>,
     confirm: bool,
     cancel: bool,
+    menu: bool,
     battle_repeat: bool,
     battle_auto: bool,
     battle_defend: bool,
@@ -52,6 +53,14 @@ impl HeldInput {
         match key {
             KeyCode::Enter | KeyCode::Space if pressed && !repeat => self.confirm = true,
             KeyCode::Escape | KeyCode::Backspace if pressed && !repeat => self.cancel = true,
+            // SDL PAL's kKeyMenu: Escape/Insert/LAlt/RAlt/Kp0 open the menu.
+            // Escape already sets cancel; Insert/Alt/Kp0 set the dedicated menu
+            // flag so they open the menu without also acting as a generic cancel.
+            KeyCode::Insert | KeyCode::AltLeft | KeyCode::AltRight | KeyCode::Numpad0
+                if pressed && !repeat =>
+            {
+                self.menu = true
+            }
             KeyCode::KeyR if pressed && !repeat => self.battle_repeat = true,
             KeyCode::KeyA if pressed && !repeat => self.battle_auto = true,
             KeyCode::KeyD if pressed && !repeat => self.battle_defend = true,
@@ -72,6 +81,7 @@ impl HeldInput {
             direction_pressed: self.direction_pressed,
             confirm: self.confirm,
             cancel: self.cancel,
+            menu: self.menu,
             battle_repeat: self.battle_repeat,
             battle_auto: self.battle_auto,
             battle_defend: self.battle_defend,
@@ -84,6 +94,7 @@ impl HeldInput {
         self.direction_pressed = None;
         self.confirm = false;
         self.cancel = false;
+        self.menu = false;
         self.battle_repeat = false;
         self.battle_auto = false;
         self.battle_defend = false;

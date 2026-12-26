@@ -9,6 +9,9 @@ pub struct GameInput {
     pub direction_pressed: Option<Direction>,
     pub confirm: bool,
     pub cancel: bool,
+    /// SDL PAL's `kKeyMenu`: opens the in-game menu (Escape/Insert/Alt/Kp0).
+    /// Distinct from `cancel` so menu keys do not also act as a generic cancel.
+    pub menu: bool,
     pub battle_repeat: bool,
     pub battle_auto: bool,
     pub battle_defend: bool,

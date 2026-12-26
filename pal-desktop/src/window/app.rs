@@ -965,7 +965,7 @@ where
         input: pal_core::game::GameInput,
         set_title: &mut impl FnMut(&str),
     ) -> (bool, bool) {
-        if input.cancel {
+        if input.cancel || input.menu {
             self.session.set_field_menu(FieldMenu::Main {
                 selected: self.session.menus.main_menu_selected,
             });
