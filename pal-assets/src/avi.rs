@@ -272,14 +272,45 @@ impl AviFile {
 /// 5 bits per channel) so the desktop layer can convert them to truecolor for
 /// presentation, matching SDL PAL's 16-bit surface. Returns `None` on a
 /// truncated or malformed stream.
+/// Decode one CRAM chunk into a fresh RGB555 framebuffer (source geometry).
+///
+/// This is a convenience wrapper over [`decode_cram_frame_into`] that
+/// allocates a zeroed buffer. For cutscene playback that must match SDL PAL's
+/// frame-to-frame pixel carry (skip blocks reuse the previous frame's pixels),
+/// call [`decode_cram_frame_into`] with a persistent buffer instead.
 pub fn decode_cram_frame_rgb565(chunk: &[u8], width: u32, height: u32) -> Option<Vec<u16>> {
+    if width == 0 || height == 0 || !width.is_multiple_of(4) || !height.is_multiple_of(4) {
+        return None;
+    }
+    let mut source = vec![0u16; width as usize * height as usize];
+    decode_cram_frame_into(chunk, width, height, &mut source)?;
+    Some(source)
+}
+
+/// Decode one CRAM chunk into an existing RGB555 framebuffer, matching SDL PAL's
+/// `PAL_RenderAVIFrameToSurface`.
+///
+/// The destination buffer is **not** cleared first: SDL PAL creates its AVI
+/// surface once and decodes every frame onto it without zeroing, so "skip"
+/// blocks (and areas the stream does not cover) retain the previous frame's
+/// pixels. Writing into a persistent buffer reproduces that behavior; clearing
+/// it would render those areas as black, which is the "black random blocks"
+/// discrepancy seen against SDL PAL. Returns `None` on a truncated stream,
+/// leaving the buffer untouched.
+pub fn decode_cram_frame_into(
+    chunk: &[u8],
+    width: u32,
+    height: u32,
+    source: &mut [u16],
+) -> Option<()> {
     if width == 0 || height == 0 || !width.is_multiple_of(4) || !height.is_multiple_of(4) {
         return None;
     }
     let width = width as usize;
     let height = height as usize;
-    // 16-bit source buffer, written bottom-up like SDL PAL's surface.
-    let mut source = vec![0u16; width * height];
+    if source.len() != width * height {
+        return None;
+    }
     let stride = width;
     let blocks_wide = width >> 2;
     let blocks_high = height >> 2;
@@ -371,9 +402,7 @@ pub fn decode_cram_frame_rgb565(chunk: &[u8], width: u32, height: u32) -> Option
         }
     }
 
-    // Keep source geometry; the desktop layer converts RGB565 to truecolor and
-    // scales to the display framebuffer.
-    Some(source)
+    Some(())
 }
 
 /// Convert one RGB555 framebuffer (source geometry) to 32-bit RGBA, nearest-
@@ -674,5 +703,43 @@ mod tests {
     #[test]
     fn pcm8_passthrough() {
         assert_eq!(decode_pcm8(&[1, 128, 255]), vec![1, 128, 255]);
+    }
+
+    /// Regression: SDL PAL decodes every frame onto one persistent surface
+    /// without clearing, so "skip" blocks retain the previous frame's pixels.
+    /// `decode_cram_frame_into` must write into an existing buffer and leave
+    /// uncovered/skip areas untouched (not zero them), matching that carry.
+    #[test]
+    fn cram_decode_into_preserves_prior_pixels_in_skip_blocks() {
+        // Frame 1: a full solid block fills the whole 4x4 tile with color
+        // 0x9234 (byte_a=0x34, byte_b=0x92).
+        let mut chunk1 = Vec::new();
+        for _ in 0..3240 {
+            chunk1.extend_from_slice(&[0x34, 0x92]);
+        }
+        // Frame 2: a skip command (byte_b & 0xFC == 0x84) for all blocks, so
+        // the stream carries no pixel data and the surface must keep frame 1.
+        // skip_blocks = ((0x84 - 0x84) << 8) + byte_a - 1 = byte_a - 1; use
+        // byte_a = 0xFF to skip up to 254 blocks, repeated to cover 3240.
+        let mut chunk2 = Vec::new();
+        // Each skip command consumes 2 stream bytes and skips (byte_a - 1)
+        // further blocks; the first block itself is also skipped by the loop.
+        // Emit enough skip commands to cover the whole frame.
+        loop {
+            if chunk2.len() >= 2 * 3240 {
+                break;
+            }
+            chunk2.extend_from_slice(&[0xFF, 0x84]); // skip 254 more blocks
+        }
+        let mut surface = vec![0u16; 288 * 180];
+        decode_cram_frame_into(&chunk1, 288, 180, &mut surface).expect("frame1 decodes");
+        assert!(surface.iter().all(|&p| p == 0x9234));
+        // Decode frame 2 onto the SAME buffer: skip blocks must keep frame 1's
+        // pixels, not zero them.
+        decode_cram_frame_into(&chunk2, 288, 180, &mut surface).expect("frame2 decodes");
+        assert!(
+            surface.iter().all(|&p| p == 0x9234),
+            "skip blocks must retain prior-frame pixels (SDL PAL carry)"
+        );
     }
 }

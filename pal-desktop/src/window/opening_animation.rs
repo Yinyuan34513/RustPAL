@@ -63,6 +63,13 @@ pub(crate) struct AviPlayer {
     frame_ms: u32,
     accumulator_ms: u32,
     frame_index: usize,
+    /// Persistent RGB555 surface (source geometry), decoded onto in place.
+    ///
+    /// SDL PAL creates its AVI surface once and decodes every frame onto it
+    /// without clearing, so "skip" blocks and uncovered areas retain the
+    /// previous frame's pixels. Keeping one buffer reproduces that carry;
+    /// a fresh buffer per frame would render those areas as black.
+    surface: Vec<u16>,
     /// Current frame converted to 320x200 RGBA (decoded lazily).
     current_rgba: Vec<u8>,
     /// Set when the player skips to the end (menu/search key or queue drain).
@@ -80,6 +87,7 @@ impl AviPlayer {
             frame_ms: 66,
             accumulator_ms: 0,
             frame_index: 0,
+            surface: Vec::new(),
             current_rgba: Vec::new(),
             skipped: false,
         };
@@ -97,16 +105,21 @@ impl AviPlayer {
         if microsec > 0 {
             player.frame_ms = microsec.div_ceil(1000).max(1);
         }
-        player.current_rgba = player.decode_frame(0)?;
+        let video = player.avi.video();
+        player.surface = vec![0u16; video.width as usize * video.height as usize];
+        player.decode_frame(0)?;
         Some(player)
     }
 
-    /// Decode one CRAM chunk to a 320x200 RGBA framebuffer.
-    fn decode_frame(&self, index: usize) -> Option<Vec<u8>> {
+    /// Decode one CRAM chunk into the persistent surface, then convert it to a
+    /// 320x200 RGBA framebuffer. Decoding in place (without clearing) matches
+    /// SDL PAL's frame-to-frame pixel carry for skip/uncovered blocks.
+    fn decode_frame(&mut self, index: usize) -> Option<()> {
         let video = self.avi.video();
         let chunk = self.video_chunks.get(index)?;
-        let frame = avi::decode_cram_frame_rgb565(chunk, video.width, video.height)?;
-        avi::rgb565_to_rgba(&frame, video.width, video.height)
+        avi::decode_cram_frame_into(chunk, video.width, video.height, &mut self.surface)?;
+        self.current_rgba = avi::rgb565_to_rgba(&self.surface, video.width, video.height)?;
+        Some(())
     }
 
     /// Advance playback by `elapsed_ms`; returns true when the frame changed.
@@ -123,7 +136,7 @@ impl AviPlayer {
             changed = true;
         }
         if changed {
-            self.current_rgba = self.decode_frame(self.frame_index).unwrap_or_default();
+            let _ = self.decode_frame(self.frame_index);
         }
         changed
     }
